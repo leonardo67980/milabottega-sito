@@ -47,11 +47,13 @@ export const filIndex = (id) => Math.max(0, FILAMENTS.findIndex((f) => f.id === 
 export const fil = (i) => FILAMENTS[i] || FILAMENTS[0];
 
 // I caratteri per le scritte (anche qui: non cambiare l'ordine, i nuovi in fondo)
+// cap = altezza delle maiuscole / corpo (dal file del carattere: il generatore misura le scritte così)
+// app = il carattere c'è già nel generatore di laboratorio
 export const FONTS = [
-  { id: 'great-vibes', name: 'Great Vibes', css: '400 100px "Great Vibes"', family: '"Great Vibes"', weight: 400, k: 1 },
-  { id: 'dancing-script', name: 'Dancing Script', css: '700 100px "Dancing Script"', family: '"Dancing Script"', weight: 700, k: 0.9 },
-  { id: 'pacifico', name: 'Pacifico', css: '400 100px "Pacifico"', family: '"Pacifico"', weight: 400, k: 0.72 },
-  { id: 'montserrat', name: 'Montserrat', css: '800 100px "Montserrat"', family: '"Montserrat"', weight: 800, k: 0.6 },
+  { id: 'great-vibes', name: 'Great Vibes', css: '400 100px "Great Vibes"', family: '"Great Vibes"', weight: 400, k: 1, cap: 0.75, app: true },
+  { id: 'dancing-script', name: 'Dancing Script', css: '700 100px "Dancing Script"', family: '"Dancing Script"', weight: 700, k: 0.9, cap: 0.72 },
+  { id: 'pacifico', name: 'Pacifico', css: '400 100px "Pacifico"', family: '"Pacifico"', weight: 400, k: 0.72, cap: 0.84, app: true },
+  { id: 'montserrat', name: 'Montserrat', css: '800 100px "Montserrat"', family: '"Montserrat"', weight: 800, k: 0.6, cap: 0.7 },
 ];
 export const fontCss = (i, sizePx) => {
   const f = FONTS[i] || FONTS[0];

@@ -28,7 +28,9 @@ function controlHTML(c, id) {
       return `${lab}<div class="tiles" role="radiogroup" aria-labelledby="${id}-l">${c.options.map((o) =>
         `<button type="button" role="radio" data-v="${esc(o.v)}"><canvas width="132" height="88" aria-hidden="true"></canvas><span>${esc(o.label)}</span></button>`).join('')}</div>`;
     case 'range':
-      return `${lab}<div class="rng"><small>${esc(c.lo || '')}</small><input id="${id}" type="range" min="${c.min}" max="${c.max}" step="1"><small>${esc(c.hi || '')}</small></div>`;
+      return `${lab}<div class="rng"><small>${esc(c.lo || '')}</small><input id="${id}" type="range" min="${c.min}" max="${c.max}" step="${c.step || 1}"><small>${esc(c.hi || '')}</small></div>`;
+    case 'custom':
+      return c.html(id);
     case 'seed':
       return `${lab}<button type="button" class="btn btn-small btn-ghost-dark" data-seed>
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 0 1-13.7 5.6L4 15.500M4 20v-4.5h4.500" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -40,6 +42,14 @@ function controlHTML(c, id) {
   }
 }
 
+/** I comandi; quelli con «adv» vanno nel gruppo «Opzioni avanzate» (chiuso, per non confondere sul telefono) */
+function controlsHTML(controls, n) {
+  const one = (c, i) => `<div class="ctl ctl-${c.type}${c.wide ? ' ctl-wide' : ''}" data-key="${c.key}" data-i="${i}">${controlHTML(c, `cfg${n}-${i}`)}</div>`;
+  const basic = controls.map((c, i) => (c.adv ? '' : one(c, i))).join('');
+  const adv = controls.map((c, i) => (c.adv ? one(c, i) : '')).join('');
+  return basic + (adv ? `<details class="ctl-adv" data-adv><summary>Opzioni avanzate <small>stile, linee, bordi, spazi</small></summary><div class="ctl-adv-in">${adv}</div></details>` : '');
+}
+
 /**
  * Monta il configuratore dentro a root.
  * opts: { plugin, product, initial (codice o null), useHash (scrive #c=CODICE nell'indirizzo) }
@@ -47,6 +57,8 @@ function controlHTML(c, id) {
 export async function mountConfigurator(root, { plugin, product = null, initial = null, useHash = true } = {}) {
   const n = ++uid;
   const state = plugin.defaults();
+  // i caratteri prima di tutto: servono per misurare le scritte (anche quelle dei codici)
+  await loadFonts();
   const live = !product || product.stato === 'disponibile';
 
   const tryCode = (code) => {
@@ -66,12 +78,13 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
       <div class="cfg-stage-ui">
         <span class="cfg-hint"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8M5 9l-3 3 3 3M19 9l3 3-3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> Trascina per girarlo</span>
         <button type="button" class="chip" data-reset>Vista iniziale</button>
-        <button type="button" class="chip" data-flip>Guarda il retro</button>
+        <button type="button" class="chip" data-top>Dall'alto</button>
+        <button type="button" class="chip" data-flip>Il retro</button>
       </div>
     </div>
     <div class="cfg-panel">
       <div class="cfg-controls">
-        ${plugin.controls.map((c, i) => `<div class="ctl ctl-${c.type}" data-key="${c.key}">${controlHTML(c, `cfg${n}-${i}`)}</div>`).join('')}
+        ${controlsHTML(plugin.controls, n)}
         <button type="button" class="btn btn-small btn-ghost-dark cfg-rand" data-rand>
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.900 5.600L19.500 10l-5.600 1.900L12 17.500l-1.900-5.600L4.500 10l5.600-1.400z" fill="currentColor"/></svg> Sorprendimi</button>
       </div>
@@ -87,40 +100,56 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
         <button type="button" class="link link-light" data-share>Copia il link per farlo vedere a qualcuno</button>
         ${live ? `
         <ol class="steps3">
-          <li><b>Crea qui</b> il tuo oggetto: è un'anteprima, giocaci quanto vuoi.</li>
-          <li><b>Copia il codice</b> con il pulsante qui sopra.</li>
-          <li><b>Su Etsy</b> scegli il prodotto e incolla il codice nel campo «personalizzazione».</li>
+          <li><span><b>Crea qui</b> il tuo oggetto: è un'anteprima, giocaci quanto vuoi.</span></li>
+          <li><span><b>Copia il codice</b> con il pulsante qui sopra.</span></li>
+          <li><span><b>Su Etsy</b> scegli il prodotto e incolla il codice nel campo «personalizzazione».</span></li>
         </ol>
         <p class="ticket-note">Dopo l'ordine, prima di stampare ti mandiamo la bozza: si parte solo quando ti piace.</p>`
         : `<p class="ticket-note">Questo prodotto non è ancora in vendita: l'anteprima serve a farti un'idea. Tieni da parte il codice, e fatti avvisare quando arriva. ${product ? avvisamiLink(product, 'link link-light') : ''} ${socialLink('Seguici su Instagram', 'link link-light')}</p>`}
       </div>
     </div>`;
 
-  const ctlEls = $$('.ctl', root);
+  const ctlEls = plugin.controls.map((c, i) => $(`.ctl[data-i="${i}"]`, root));
+  const advEl = $('[data-adv]', root);
   const codeEl = $('[data-code]', root), sumEl = $('[data-sum]', root), warnEl = $('[data-warn]', root);
   const viewEl = $('[data-view]', root);
 
   let preview = null, viewer = null, metrics = {}, paintQueued = false, hashT = null, thumbKey = '';
+  let paintMs = 0, lateT = null, draftNext = false;
 
   const code = () => plugin.encode(state);
 
   function paint() {
     paintQueued = false;
     if (!preview) return;
+    // mentre si trascina un cursore o un elemento: se il disegno è lento, si aspetta che la mano si fermi
+    if (draftNext && paintMs > 28) {
+      clearTimeout(lateT);
+      lateT = setTimeout(() => { draftNext = false; paint(); }, 140);
+      return;
+    }
+    const t0 = performance.now();
     metrics = preview.update(state) || {};
+    paintMs = paintMs ? paintMs * 0.6 + (performance.now() - t0) * 0.4 : performance.now() - t0;
     viewer?.setContent(preview.object, preview.size(state));
   }
-  function refresh(changedKey) {
+  function refresh(changedKey, draft = false) {
+    draftNext = draft;
     // comandi: valore scelto, cosa mostrare e cosa no
     plugin.controls.forEach((c, i) => {
       const el = ctlEls[i], v = state[c.key];
       el.hidden = c.show ? !c.show(state) : false;
       const val = $('[data-val]', el);
-      if (c.type === 'text') {
+      if (c.type === 'custom') c.render?.(el, state, changedKey);
+      else if (c.type === 'text') {
         const inp = $('input', el);
         if (inp.value !== v && document.activeElement !== inp) inp.value = v;
         val.textContent = `${Array.from(v).length}/${c.max}`;
-      } else if (c.type === 'range') { $('input', el).value = v; val.textContent = String(v); }
+      } else if (c.type === 'range') {
+        const inp = $('input', el);
+        if (document.activeElement !== inp || +inp.value !== +v) inp.value = v;
+        val.textContent = c.fmt ? c.fmt(v) : String(v);
+      }
       else if (c.type === 'toggle') $('input', el).checked = !!v;
       else if (c.type === 'seed') val.textContent = 'variante ' + v;
       else {
@@ -134,8 +163,9 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
         else if (c.type === 'tiles') val.textContent = c.options.find((o) => o.v === v)?.label || '';
       }
     });
+    if (advEl) advEl.hidden = plugin.controls.every((c, i) => !c.adv || ctlEls[i].hidden);
     // miniature dei motivi: si ridisegnano solo se cambiano i colori
-    const tk = plugin.controls.filter((c) => c.type === 'color').map((c) => state[c.key]).join('.');
+    const tk = plugin.controls.filter((c) => c.type === 'color').map((c) => state[c.key]).join('.') + (state.mode || '');
     if (plugin.thumb && tk !== thumbKey) {
       thumbKey = tk;
       plugin.controls.forEach((c, i) => {
@@ -147,6 +177,7 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
     codeEl.textContent = cd;
     sumEl.textContent = plugin.summary(state);
     warnEl.innerHTML = (plugin.warnings?.(state) || []).map((w) => `<li>${esc(w)}</li>`).join('');
+    if (!draft) clearTimeout(lateT);
     if (!paintQueued) { paintQueued = true; requestAnimationFrame(paint); }
     if (useHash && changedKey !== undefined) {
       clearTimeout(hashT);
@@ -154,19 +185,24 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
     }
     root.dispatchEvent(new CustomEvent('cfg:change', { detail: { state, code: cd } }));
   }
-  function set(key, value) {
+  function set(key, value, { draft = false } = {}) {
     const c = plugin.controls.find((x) => x.key === key);
     state[key] = typeof plugin.defaults()[key] === 'number' ? Number(value) : value;
     plugin.onChange?.(state, key);
-    refresh(key);
+    refresh(key, draft);
     return c;
   }
+  const patch = (obj) => { Object.assign(state, obj); plugin.onChange?.(state); refresh(null); };
 
   // --- ascolto dei comandi
   plugin.controls.forEach((c, i) => {
     const el = ctlEls[i];
-    if (c.type === 'text') $('input', el).addEventListener('input', (e) => set(c.key, e.target.value));
-    else if (c.type === 'range') $('input', el).addEventListener('input', (e) => set(c.key, +e.target.value));
+    if (c.type === 'custom') c.mount?.(el, { state, set, patch, refresh: () => refresh(null) });
+    else if (c.type === 'text') $('input', el).addEventListener('input', (e) => set(c.key, e.target.value));
+    else if (c.type === 'range') {
+      $('input', el).addEventListener('input', (e) => set(c.key, +e.target.value, { draft: true }));
+      $('input', el).addEventListener('change', (e) => set(c.key, +e.target.value));
+    }
     else if (c.type === 'toggle') $('input', el).addEventListener('change', (e) => set(c.key, e.target.checked));
     else if (c.type === 'seed') $('[data-seed]', el).addEventListener('click', () => set(c.key, 1 + Math.floor(Math.random() * 999)));
     else {
@@ -186,12 +222,15 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
     }
   });
   $('[data-rand]', root).addEventListener('click', () => { plugin.randomize?.(state); plugin.onChange?.(state); refresh(null); });
-  $('[data-reset]', root).addEventListener('click', () => { flipped = false; viewer?.resetView(); });
   let flipped = false;
-  $('[data-flip]', root).addEventListener('click', (e) => {
+  const flipBtn = $('[data-flip]', root);
+  const unflip = () => { flipped = false; flipBtn.textContent = 'Il retro'; };
+  $('[data-reset]', root).addEventListener('click', () => { unflip(); viewer?.resetView(); });
+  $('[data-top]', root).addEventListener('click', () => { unflip(); viewer?.lookFrom(0, 620, Math.PI / 2); });
+  flipBtn.addEventListener('click', () => {
     flipped = !flipped;
     viewer?.lookFrom(flipped ? Math.PI - 0.5 : null);
-    e.currentTarget.textContent = flipped ? 'Guarda il davanti' : 'Guarda il retro';
+    flipBtn.textContent = flipped ? 'Il davanti' : 'Il retro';
   });
   $('[data-copy]', root).addEventListener('click', async (e) => {
     const b = e.currentTarget;
@@ -211,8 +250,7 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
   plugin.onChange?.(state);
   refresh();
 
-  // --- anteprima 3D (quando i caratteri sono pronti)
-  await loadFonts();
+  // --- anteprima 3D
   preview = plugin.createPreview();
   viewer = new Viewer3D(viewEl, { interactive: true });
   if (!viewer.ok) { preview.canvas.className = 'cfg-flat'; viewEl.appendChild(preview.canvas); }
@@ -226,7 +264,7 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
     summary: () => plugin.summary(state),
     metrics: () => metrics,
     set,
-    patch(obj) { Object.assign(state, obj); plugin.onChange?.(state); refresh(null); },
+    patch,
     loadCode(c) { const ok = tryCode(c); if (ok) { plugin.onChange?.(state); refresh(); } return ok; },
     loadedFromCode,
   };

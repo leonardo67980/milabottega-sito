@@ -71,6 +71,19 @@ function sparkleTile() {
   return c;
 }
 
+/** Brillantini e grana su tutto il canvas (k = forza, 1 = normale) */
+export function paintSparkle(c, w, h, baseHex, k = 1) {
+  c.save();
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.globalCompositeOperation = 'source-over';
+  c.globalAlpha = (luminance(baseHex) < 0.2 ? 0.6 : 0.4) * k;
+  c.fillStyle = c.createPattern(sparkleTile(), 'repeat');
+  c.fillRect(0, 0, w, h);
+  c.restore();
+}
+/** Tessera di grana (grigi attorno al medio) per le mappe di rilievo */
+export function grainCanvas() { grainTexture(); return _grain.image; }
+
 // ----------------------------------------------------------------------------
 // FaceCanvas: disegno della faccia in millimetri (origine al centro, y verso il basso)
 // ----------------------------------------------------------------------------
@@ -103,15 +116,7 @@ export class FaceCanvas {
     c.fillRect(0, 0, this.canvas.width, this.canvas.height);
   }
   /** Brillantini e grana sopra a tutto: l'effetto del PLA opaco stampato sul piatto ruvido */
-  sparkle(baseHex) {
-    const c = this.ctx;
-    c.save();
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    c.globalAlpha = luminance(baseHex) < 0.2 ? 0.6 : 0.4;
-    c.fillStyle = c.createPattern(sparkleTile(), 'repeat');
-    c.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    c.restore();
-  }
+  sparkle(baseHex) { paintSparkle(this.ctx, this.canvas.width, this.canvas.height, baseHex); }
   /** Copia di lavoro (per non ridisegnare il fondo a ogni lettera) */
   snapshot() {
     if (!this._snap) this._snap = document.createElement('canvas');
@@ -154,7 +159,7 @@ export function drawFittedText(ctx, text, { font, size, maxW, cx = 0, cy = 0, in
 // ----------------------------------------------------------------------------
 // Pezzi 3D
 // ----------------------------------------------------------------------------
-const bodyMat = (hex, sides) => new THREE.MeshStandardMaterial({
+export const bodyMat = (hex, sides) => new THREE.MeshStandardMaterial({
   color: hex, roughness: sides ? 0.6 : 0.78, metalness: 0, envMapIntensity: 0.5,
   bumpMap: sides ? layerTexture() : grainTexture(), bumpScale: sides ? 0.9 : 0.55,
 });
@@ -163,7 +168,7 @@ const bodyMat = (hex, sides) => new THREE.MeshStandardMaterial({
  * Lastra estrusa con la faccia davanti dipinta da un canvas.
  * shape: THREE.Shape in mm (y verso l'alto) · w,h: misure del foglio del canvas · z0: quota della base
  */
-export function makePlate({ shape, thickness, bevel = 0.5, canvas, w, h, z0 = 0, hex = '#222' }) {
+export function makePlate({ shape, thickness, bevel = 0.5, canvas, w, h, z0 = 0, hex = '#222', surface = null, bumpScale = 0.5 }) {
   const b = Math.min(bevel, thickness / 2 - 0.05);
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth: thickness - 2 * b, bevelEnabled: true, bevelThickness: b, bevelSize: b, bevelOffset: -b,
@@ -181,16 +186,28 @@ export function makePlate({ shape, thickness, bevel = 0.5, canvas, w, h, z0 = 0,
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = 16; // three lo riduce al massimo che la scheda video sa fare
   tex.repeat.set(1 / w, 1 / h); // le coordinate della faccia sono in mm: si riportano a 0..1
   tex.offset.set(0.5, 0.5);
-  const face = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.74, metalness: 0, envMapIntensity: 0.32, bumpMap: grainTexture(), bumpScale: 0.5 });
+  // «surface» (facoltativo): un secondo canvas grande come la faccia, rosso = rilievo, verde = ruvidità.
+  // Serve a far sentire l'intarsio a filo (un filo più lucido) o l'inciso (incavo vero sotto la luce).
+  let surf = null;
+  if (surface) {
+    surf = new THREE.CanvasTexture(surface);
+    surf.colorSpace = THREE.NoColorSpace;
+    surf.anisotropy = 16;
+    surf.repeat.set(1 / w, 1 / h);
+    surf.offset.set(0.5, 0.5);
+  }
+  const face = surf
+    ? new THREE.MeshStandardMaterial({ map: tex, roughness: 1, roughnessMap: surf, metalness: 0, envMapIntensity: 0.36, bumpMap: surf, bumpScale })
+    : new THREE.MeshStandardMaterial({ map: tex, roughness: 0.74, metalness: 0, envMapIntensity: 0.32, bumpMap: grainTexture(), bumpScale });
   const back = bodyMat(hex, false), sides = bodyMat(hex, true);
   const mesh = new THREE.Mesh(geo, [face, back, sides]);
   return {
-    mesh, texture: tex,
+    mesh, texture: tex, surface: surf, material: face,
     setColor(c) { back.color.set(c); sides.color.set(c); },
-    dispose() { geo.dispose(); tex.dispose(); face.dispose(); back.dispose(); sides.dispose(); },
+    dispose() { geo.dispose(); tex.dispose(); surf?.dispose(); face.dispose(); back.dispose(); sides.dispose(); },
   };
 }
 
@@ -332,11 +349,11 @@ export class Viewer3D {
     return new THREE.Vector3(d * Math.sin(pol) * Math.sin(az), d * Math.cos(pol), d * Math.sin(pol) * Math.cos(az));
   }
   /** Porta la vista a un certo angolo (az = giro attorno al pezzo). Senza angolo: vista iniziale. */
-  lookFrom(az = null, ms = 620) {
+  lookFrom(az = null, ms = 620, polar = null) {
     if (!this.ok) return;
     const home = az === null;
     if (home) { this._touched = false; this.el.classList.remove('is-touched'); }
-    const d = this._distance(), { pol } = this.opts.view;
+    const d = this._distance(), pol = polar ?? this.opts.view.pol;
     const a1 = home ? this.opts.view.az : az;
     if (reducedMotion()) {
       this.camera.position.copy(this._sph(a1, pol, d)); this.camera.lookAt(0, 0, 0); this.controls?.update(); this._needs = true;

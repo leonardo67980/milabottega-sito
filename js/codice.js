@@ -22,6 +22,7 @@ async function read(raw, { silent = false } = {}) {
   const pid = pluginIdForPrefix(u.prefix);
   if (!pid) { msg.textContent = `Non conosco i codici che cominciano con «${u.prefix}».`; msg.classList.add('is-err'); return null; }
   const plugin = await loadPlugin(pid);
+  await loadFonts(); // le scritte si misurano con i caratteri veri
   const d = plugin.decode(u);
   if (!d.ok) { msg.textContent = d.error; msg.classList.add('is-err'); return null; }
   const st = d.state;
@@ -29,7 +30,6 @@ async function read(raw, { silent = false } = {}) {
   msg.textContent = u.warning || 'Codice letto correttamente.';
   msg.classList.add(u.warning ? 'is-warn' : 'is-ok');
 
-  await loadFonts();
   if (!viewer) viewer = new Viewer3D(viewEl, { interactive: true });
   const pv = (previews[pid] ||= plugin.createPreview());
   const metrics = pv.update(st) || {};
@@ -45,14 +45,16 @@ async function read(raw, { silent = false } = {}) {
   out.innerHTML = `
     <p class="lab-prod">${esc(prod?.nome || plugin.nome)}</p>
     <p class="lab-sum">${esc(summary)}</p>
-    <table class="lab-table"><tbody>${rows.map(([k, v]) => `<tr><th scope="row">${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table>
+    <table class="lab-table"><tbody>${rows.map(([k, v, key]) => `<tr><th scope="row">${esc(k)}${key ? ` <code class="lab-key">${esc(key)}</code>` : ''}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table>
     <p class="lab-code">Codice: <code>${esc(canonical)}</code></p>
     <div class="lab-btns">
       <button type="button" class="btn btn-small btn-green" id="labCopy">Copia la scheda</button>
+      ${plugin.appParams ? '<button type="button" class="btn btn-small btn-line" id="labApp">Copia parametri per l\'app</button>' : ''}
       <button type="button" class="btn btn-small btn-line" id="labPrint">Stampa</button>
       <button type="button" class="btn btn-small btn-line" id="labReset">Vista iniziale</button>
     </div>`;
-  $('#labCopy').onclick = async () => toast((await copyText([prod?.nome || plugin.nome, canonical, summary, '', ...rows.map(([k, v]) => `${k}: ${v}`)].join('\n'))) ? 'Scheda copiata.' : 'Non riesco a copiare.');
+  $('#labCopy').onclick = async () => toast((await copyText([prod?.nome || plugin.nome, canonical, summary, '', ...rows.map(([k, v, key]) => `${k}${key ? ` [${key}]` : ''}: ${v}`)].join('\n'))) ? 'Scheda copiata.' : 'Non riesco a copiare.');
+  if (plugin.appParams) $('#labApp').onclick = async () => toast((await copyText(JSON.stringify(plugin.appParams(st), null, 2))) ? 'Parametri copiati: incollali nel generatore.' : 'Non riesco a copiare.');
   $('#labPrint').onclick = () => print();
   $('#labReset').onclick = () => viewer?.resetView();
   history.replaceState(null, '', '#c=' + canonical);
@@ -65,4 +67,6 @@ $('#labForm').addEventListener('submit', (e) => { e.preventDefault(); read(inp.v
 inp.addEventListener('paste', () => setTimeout(() => read(inp.value), 0));
 const h = codeFromHash();
 if (h) { inp.value = h; read(h); }
+// un altro codice incollato nell'indirizzo
+addEventListener('hashchange', () => { const c = codeFromHash(); if (c && c !== last?.code) { inp.value = c; read(c); } });
 window.__read = read;

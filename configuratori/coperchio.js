@@ -1,261 +1,127 @@
 // ============================================================================
 // Configuratore · Coperchio copri-display TM6 / TM7      (codici MB6-… e MB7-…)
-// I motivi riprendono quelli del generatore di laboratorio (stessi nomi).
+// Stessi parametri del generatore di laboratorio (coperchiotm7): motivi con la
+// stessa matematica, cornice, spazio libero, più scritte e immagini libere,
+// intarsio o inciso, tre colori. È solo un'anteprima: niente file da stampare.
 // ============================================================================
-import { FILAMENTS, FONTS, fil, filIndex, rng, clamp, cleanText, contrast, b36, un36, packCode } from '../js/config.js';
-import { THREE, FaceCanvas, drawFittedText, makePlate, makeBody, roundRectShape } from '../js/cover3d.js';
+import { FILAMENTS, FONTS, fil, filIndex, clamp, cleanText, contrast, b36, un36, packCode } from '../js/config.js';
+import { THREE, makePlate, makeBody, roundRectShape, bodyMat, isSmallScreen } from '../js/cover3d.js';
+import { DIMS, MIN_MARGIN } from './coperchio-motivi.js';
+import { FacePainter, IMAGES, MAX_ITEMS, MAX_TEXT, fitTextSize, fillDefaults, itemCut, itemHalf, drawGeometry, clipArea, lidGeometry } from './coperchio-faccia.js';
+import { layoutControl, presetsControl, newId } from './coperchio-editor.js';
 
-// Misure vere (mm)
+// Misure vere (mm) per il 3D. TM7: vaschetta; TM6: lastra con sponde e incavo per la manopola.
 export const MODELS = {
-  tm7: { label: 'TM7', W: 252.4, D: 169.4, R: 17, H: 13, T: 2, wall: 2, lineW: 1.6, knob: null, desc: 'vaschetta 252 × 169 mm' },
-  tm6: { label: 'TM6', W: 181.5, D: 117.5, R: 7, H: 3.5, T: 1.5, rim: 2, lineW: 1.4, knob: { x: 181.5 / 2 - 8.8 + 22.5, y: 3.5, r: 22.5 }, desc: 'lastra 181 × 117 mm' },
+  tm7: { label: 'TM7', ...DIMS.tm7, H: 13, T: 2, wall: 2, notchW: 44, notchH: 2, lead: 3.2, desc: 'vaschetta 252 × 169 mm' },
+  tm6: { label: 'TM6', ...DIMS.tm6, T: 1.5, rim: 2, rimH: 2, H: 3.5, desc: 'lastra 181 × 117 mm' },
 };
-const MARGIN = 4, FRAME_W = 1.6, TEXT_GAP = 3, MAX_TEXT = 20;
 
-// Motivi: «app» è il nome nel generatore di laboratorio. Non cambiare l'ordine (fa parte dei codici).
+// Motivi: «app» = nome nel generatore. L'ordine fa parte dei codici: i nuovi si aggiungono in fondo.
 export const PATTERNS = [
-  { id: 'nessuno', name: 'Nessuno', app: 'Nessuno (liscio)', def: 0 },
+  { id: 'nessuno', name: 'Nessuno', app: 'Nessuno (liscio)', def: 7 },
   { id: 'linee', name: 'Linee', app: 'Linee astratte', def: 14, seeded: true },
   { id: 'triangoli', name: 'Triangoli', app: 'Linee geometriche (low poly)', def: 7, seeded: true },
   { id: 'onde', name: 'Onde', app: 'Onde', def: 12, angle: 0 },
   { id: 'righe', name: 'Righe', app: 'Righe', def: 14, angle: 30 },
-  { id: 'esagoni', name: 'Esagoni', app: "Nido d'ape", def: 11 },
+  { id: 'esagoni', name: 'Esagoni', app: "Nido d'ape", def: 14 },
   { id: 'pois', name: 'Pois', app: 'Pois', def: 12 },
-  { id: 'fiocchi', name: 'Fiocchi di neve', app: 'Fiocchi di neve (motivo di Natale)', def: 12, seeded: true },
+  { id: 'fiocchi', name: 'Fiocchi di neve', app: 'Fiocchi di neve (Natale)', def: 7, seeded: true },
+  { id: 'voronoi', name: 'Cristalli', app: 'Cristalli (Voronoi)', def: 7, seeded: true },
 ];
+// ordine delle tessere (come nel generatore)
+const TILE_ORDER = ['triangoli', 'linee', 'voronoi', 'onde', 'righe', 'esagoni', 'pois', 'fiocchi', 'nessuno'];
 const patIndex = (id) => Math.max(0, PATTERNS.findIndex((p) => p.id === id));
+const PAT = (id) => PATTERNS[patIndex(id)];
+const LINES = (id) => !['nessuno', 'pois'].includes(id);
+const ANGLED = (id) => id === 'onde' || id === 'righe';
+
+const NERO = filIndex('nero'), ROSSO = filIndex('rosso-scarlatto'), BIANCO = filIndex('bianco-giada');
+const DEPTH = 0.8; // profondità del disegno nel generatore (mm)
 
 // ----------------------------------------------------------------------------
-// Geometria del piano (canvas: mm, origine al centro, y verso il basso)
+// Scritta della vecchia maniera (codici di prima, copertina): grandezza adattata
 // ----------------------------------------------------------------------------
-function rrPath(ctx, M, inset) {
-  const w = M.W - 2 * inset, h = M.D - 2 * inset, r = Math.max(0.5, M.R - inset);
-  ctx.beginPath();
-  ctx.roundRect(-w / 2, -h / 2, w, h, r);
+function legacyItem(st) {
+  const M = MODELS[st.model] || MODELS.tm7, font = clamp(+st.font || 0, 0, FONTS.length - 1);
+  const em = M.Do * 0.4 * (FONTS[font].k || 1);
+  const maxW = (M.Wo - 8) * (M.knob ? 0.7 : 0.8) - (st.frame ? 8 : 0);
+  return { id: 't1', kind: 'text', text: cleanText(st.text, MAX_TEXT), font, size: fitTextSize(st.text, font, em, maxW), x: M.knob ? -3 : 0, y: 0, rot: 0, color: 'c2' };
 }
-function clipArea(ctx, M, inset) {
-  rrPath(ctx, M, inset);
-  ctx.clip();
-  if (M.knob) {
-    ctx.beginPath();
-    ctx.rect(-M.W, -M.D, 2 * M.W, 2 * M.D);
-    ctx.arc(M.knob.x, -M.knob.y, M.knob.r + inset, 0, Math.PI * 2);
-    ctx.clip('evenodd');
-  }
-}
-/** Il punto (x,y) sta dentro al piano, lontano almeno «inset» dal bordo? */
-function inside(M, x, y, inset) {
-  const hw = M.W / 2 - inset, hh = M.D / 2 - inset, r = Math.max(0.5, M.R - inset);
-  const qx = Math.abs(x) - (hw - r), qy = Math.abs(y) - (hh - r);
-  const d = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
-  if (d > 0) return false;
-  if (M.knob && Math.hypot(x - M.knob.x, y + M.knob.y) < M.knob.r + inset) return false;
-  return true;
-}
-
-/** Motivi originali Mila Bottega dentro al riquadro b: restituisce linee, pois e fiocchi da disegnare */
-function patternGeometry(kind, M, areaInset, { n, seed, w, angle }) {
-  const bw = M.W - 2 * areaInset, bh = M.D - 2 * areaInset;
-  const b = { minX: -bw / 2, minY: -bh / 2, maxX: bw / 2, maxY: bh / 2, w: bw, h: bh, cx: 0, cy: 0 };
-  const rand = rng(seed);
-  const lines = [], dots = [], flakes = [];
-  const pad = Math.max(b.w, b.h) * 0.05;
-  if (kind === 'triangoli') {
-    // rete low poly: griglia mossa a caso, ogni quadrato diviso da una diagonale a caso
-    const cols = Math.max(2, Math.round(n)), rows = Math.max(2, Math.round((n * b.h) / b.w));
-    const cw = (b.w + 2 * pad) / cols, ch = (b.h + 2 * pad) / rows;
-    const P = [];
-    for (let j = 0; j <= rows; j++) {
-      P.push([]);
-      for (let i = 0; i <= cols; i++) {
-        const edge = i === 0 || j === 0 || i === cols || j === rows;
-        const jx = edge ? 0 : (rand() - 0.5) * cw * 0.7, jy = edge ? 0 : (rand() - 0.5) * ch * 0.7;
-        P[j].push([b.minX - pad + i * cw + jx, b.minY - pad + j * ch + jy]);
-      }
-    }
-    for (let j = 0; j <= rows; j++) for (let i = 0; i <= cols; i++) {
-      if (i < cols) lines.push({ pts: [P[j][i], P[j][i + 1]] });
-      if (j < rows) lines.push({ pts: [P[j][i], P[j + 1][i]] });
-      if (i < cols && j < rows) lines.push({ pts: rand() < 0.5 ? [P[j][i], P[j + 1][i + 1]] : [P[j][i + 1], P[j + 1][i]] });
-    }
-  } else if (kind === 'linee') {
-    // linee astratte: corde lunghe fra due lati diversi del riquadro
-    const side = (s, t) => [
-      [b.minX + t * b.w, b.minY], [b.maxX, b.minY + t * b.h], [b.maxX - t * b.w, b.maxY], [b.minX, b.maxY - t * b.h],
-    ][s];
-    const count = Math.max(3, Math.round(n));
-    for (let k = 0; k < count; k++) {
-      const s1 = Math.floor(rand() * 4), s2 = (s1 + 1 + Math.floor(rand() * 3)) % 4;
-      const a = side(s1, 0.1 + rand() * 0.8), c = side(s2, 0.1 + rand() * 0.8);
-      const dx = c[0] - a[0], dy = c[1] - a[1], l = Math.hypot(dx, dy) || 1;
-      lines.push({ pts: [[a[0] - (dx / l) * pad, a[1] - (dy / l) * pad], [c[0] + (dx / l) * pad, c[1] + (dy / l) * pad]] });
-    }
-  } else if (kind === 'onde' || kind === 'righe') {
-    // linee parallele (dritte o a onda), ruotate di «angle» gradi
-    const a = (angle * Math.PI) / 180, R = Math.hypot(b.w, b.h) / 2 + pad;
-    const count = Math.max(2, Math.round(n)), gap = (2 * R) / count;
-    const amp = kind === 'onde' ? gap * 0.32 : 0, period = Math.max(20, gap * 4);
-    for (let k = 0; k <= count; k++) {
-      const v = -R + k * gap, pts = [];
-      for (let u = -R; u <= R + 1e-6; u += kind === 'onde' ? 2 : 2 * R) {
-        const vv = v + amp * Math.sin((u / period) * Math.PI * 2);
-        pts.push([b.cx + u * Math.cos(a) - vv * Math.sin(a), b.cy + u * Math.sin(a) + vv * Math.cos(a)]);
-      }
-      lines.push({ pts });
-    }
-  } else if (kind === 'esagoni') {
-    const s = Math.max(4, b.w / Math.max(2, n)) / Math.sqrt(3); // lato dell'esagono
-    const dx = s * Math.sqrt(3), dy = s * 1.5;
-    for (let j = -1; j * dy <= b.h + dy; j++)
-      for (let i = -1; i * dx <= b.w + dx; i++) {
-        const cx = b.minX + i * dx + (j % 2 ? dx / 2 : 0), cy = b.minY + j * dy;
-        const pts = [];
-        for (let k = 0; k < 6; k++) pts.push([cx + s * Math.cos(Math.PI / 6 + (k * Math.PI) / 3), cy + s * Math.sin(Math.PI / 6 + (k * Math.PI) / 3)]);
-        lines.push({ pts, closed: true });
-      }
-  } else if (kind === 'pois') {
-    const g = Math.max(4, b.w / Math.max(2, n)), r = Math.max(w * 0.8, g * 0.22);
-    for (let j = 0; j * g * 0.87 <= b.h + g; j++)
-      for (let i = -1; i * g <= b.w + g; i++) {
-        const x = b.minX + i * g + (j % 2 ? g / 2 : 0), y = b.minY + j * g * 0.87;
-        if (inside(M, x, y, areaInset + r)) dots.push({ x, y, r }); // solo pois interi
-      }
-  } else if (kind === 'fiocchi') {
-    const count = Math.round(n * 2.4), k = b.h / 160;
-    for (let t = 0; t < 900 && flakes.length < count; t++) {
-      const r = (4.5 + rand() * rand() * 9) * k;
-      const x = b.minX + rand() * b.w, y = b.minY + rand() * b.h, rot = rand() * Math.PI;
-      if (!inside(M, x, y, areaInset + r)) continue;
-      if (flakes.some((f) => Math.hypot(f.x - x, f.y - y) < f.r + r + 2.5 * k)) continue;
-      flakes.push({ x, y, r, rot });
-    }
-  }
-  return { lines, dots, flakes };
-}
-
-function drawFlake(ctx, f, scale = 1) {
-  const r = f.r * scale;
-  ctx.save();
-  ctx.translate(f.x, f.y); ctx.rotate(f.rot);
-  ctx.lineWidth = Math.max(0.8, r * 0.15);
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  for (let a = 0; a < 6; a++) {
-    const c = Math.cos((a * Math.PI) / 3), s = Math.sin((a * Math.PI) / 3);
-    ctx.moveTo(0, 0); ctx.lineTo(c * r, s * r);
-    for (const [at, len] of [[0.45, 0.3], [0.72, 0.2]]) {
-      for (const sg of [-1, 1]) {
-        const ba = (a * Math.PI) / 3 + sg * (Math.PI / 3);
-        ctx.moveTo(c * r * at, s * r * at);
-        ctx.lineTo(c * r * at + Math.cos(ba) * r * len, s * r * at + Math.sin(ba) * r * len);
-      }
-    }
-  }
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawPattern(ctx, geo, { ink, w, progress = 1, skipBox = null }) {
-  ctx.strokeStyle = ink; ctx.fillStyle = ink;
-  ctx.lineWidth = w; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-  const hits = (x, y, r) => skipBox && x + r > skipBox.x0 && x - r < skipBox.x1 && y + r > skipBox.y0 && y - r < skipBox.y1;
-  // le linee si "tirano" una dopo l'altra (per l'animazione della copertina)
-  const L = geo.lines.length, upto = L * progress;
-  for (let i = 0; i < L && i < upto; i++) {
-    const { pts, closed } = geo.lines[i];
-    const f = Math.min(1, upto - i);
-    ctx.beginPath();
-    if (f >= 1 || closed) {
-      if (closed && f < 1) ctx.globalAlpha = f;
-      ctx.moveTo(pts[0][0], pts[0][1]);
-      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
-      if (closed) ctx.closePath();
-    } else {
-      const span = (pts.length - 1) * f, whole = Math.floor(span), part = span - whole;
-      ctx.moveTo(pts[0][0], pts[0][1]);
-      for (let k = 1; k <= whole; k++) ctx.lineTo(pts[k][0], pts[k][1]);
-      if (whole < pts.length - 1) {
-        const a = pts[whole], c = pts[whole + 1];
-        ctx.lineTo(a[0] + (c[0] - a[0]) * part, a[1] + (c[1] - a[1]) * part);
-      }
-    }
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-  }
-  const dN = geo.dots.length * progress;
-  geo.dots.forEach((d, i) => {
-    if (i >= dN || hits(d.x, d.y, d.r)) return;
-    ctx.beginPath(); ctx.arc(d.x, d.y, d.r * Math.min(1, dN - i), 0, Math.PI * 2); ctx.fill();
+/** Riempie e controlla lo stato (numeri nei limiti, elementi puliti) */
+function normalize(st) {
+  fillDefaults(st, legacyItem);
+  st.density = clamp(Math.round(+st.density) || 7, 2, 40);
+  st.seed = clamp(Math.round(+st.seed) || 1, 1, 999);
+  st.lineW = clamp(Math.round((+st.lineW || 1.6) * 10) / 10, 0.8, 6);
+  st.angle = clamp(Math.round(+st.angle || 0), -90, 90);
+  st.margin = clamp(Math.round((+st.margin || 4) * 2) / 2, 3, 30);
+  st.frameW = clamp(Math.round((+st.frameW || 1.6) * 10) / 10, 0.8, 6);
+  st.textGap = clamp(Math.round((+st.textGap || 0) * 2) / 2, 0, 15);
+  st.frame = !!st.frame;
+  st.mode = st.mode === 'inciso' ? 'inciso' : 'intarsio';
+  for (const k of ['base', 'ink', 'ink3']) st[k] = clamp(Math.round(+st[k]) || 0, 0, FILAMENTS.length - 1);
+  st.items = st.items.slice(0, MAX_ITEMS).map((it) => {
+    const base = { id: String(it.id || newId()).slice(0, 12), x: clamp(Math.round((+it.x || 0) * 2) / 2, -300, 300), y: clamp(Math.round((+it.y || 0) * 2) / 2, -300, 300), rot: clamp(Math.round(+it.rot || 0), -180, 180), color: it.color === 'c3' ? 'c3' : 'c2' };
+    if (it.kind === 'text') return { ...base, kind: 'text', text: cleanText(it.text, MAX_TEXT), font: clamp(Math.round(+it.font) || 0, 0, FONTS.length - 1), size: clamp(Math.round((+it.size || 20) * 2) / 2, 2, 200) };
+    const w = clamp(Math.round((+it.w || 40) * 2) / 2, 3, 400);
+    return { ...base, kind: 'img', w, h: clamp(Math.round((+it.h || w) * 2) / 2, 1, 600), name: String(it.name || '').slice(0, 60) };
   });
-  const fN = geo.flakes.length * progress;
-  geo.flakes.forEach((f, i) => {
-    if (i >= fN || hits(f.x, f.y, f.r)) return;
-    drawFlake(ctx, f, Math.min(1, fN - i));
+  return st;
+}
+
+/** Cambio di robot: scritte e immagini si adattano al pezzo nuovo (grandezza e posizione) */
+function adaptModel(st, from, to) {
+  const A = MODELS[from], B = MODELS[to];
+  if (!A || !B || A === B) return;
+  const k = B.Do / A.Do, c0 = A.knob ? -3.5 : 0, c1 = B.knob ? -3.5 : 0;
+  st.items = st.items.map((it) => {
+    const centred = Math.abs(it.x - c0) < 1.01 || Math.abs(it.x) < 0.01;
+    const x = centred ? c1 : Math.round(it.x * (B.Wo / A.Wo) * 2) / 2;
+    const y = Math.round(it.y * k * 2) / 2;
+    return it.kind === 'text' ? { ...it, x, y, size: Math.round(it.size * k * 2) / 2 } : { ...it, x, y, w: Math.round(it.w * k * 2) / 2, h: Math.round(it.h * k * 2) / 2 };
   });
 }
 
 // ----------------------------------------------------------------------------
-// Il disegno della faccia
+// Idee pronte: i preset del generatore, con i filamenti veri
+// (Oro e Senape → Giallo girasole; Bianco → Bianco giada; Salvia (grigio cenere) → Grigio nardo)
 // ----------------------------------------------------------------------------
-function textOptions(M, st, inkHex, gapHex) {
-  return {
-    font: st.font, size: M.D * 0.4, maxW: (M.W - 2 * MARGIN) * (M.knob ? 0.7 : 0.8) - (st.frame ? 8 : 0),
-    cx: M.knob ? -3 : 0, cy: 0, ink: inkHex, gap: st.pattern === 'nessuno' ? 0 : TEXT_GAP, gapColor: gapHex,
-  };
+const PAL = { nero: NERO, oro: filIndex('giallo-girasole'), senape: filIndex('giallo-girasole'), bianco: BIANCO, salvia: filIndex('grigio-nardo'), rosso: ROSSO, terracotta: filIndex('terracotta') };
+const APP_DEFAULTS = { pattern: 'triangoli', density: 7, lineW: 1.6, angle: 30, seed: 7, margin: 4, frame: false, frameW: 1.6, textGap: 3, mode: 'intarsio', base: PAL.nero, ink: PAL.oro, ink3: PAL.bianco };
+const txt = (text, size, x = 0) => ({ kind: 'text', text, font: 0, size, x, y: 0, rot: 0, color: 'c2' });
+export const PRESETS = [
+  { id: 'geo', name: 'Geometrico oro', app: 'Linee geometriche oro', v: { pattern: 'triangoli', density: 7, seed: 7, base: PAL.nero, ink: PAL.oro } },
+  { id: 'cristalli', name: 'Cristalli', app: 'Cristalli bianchi', v: { pattern: 'voronoi', density: 7, seed: 12, lineW: 1.4, base: PAL.nero, ink: PAL.bianco } },
+  { id: 'linee', name: 'Linee astratte', app: 'Linee astratte', v: { pattern: 'linee', density: 16, seed: 3, lineW: 1.4, base: PAL.nero, ink: PAL.oro } },
+  { id: 'onde', name: 'Onde con nome', app: 'Onde con nome', v: { pattern: 'onde', density: 12, angle: 0, textGap: 5, base: PAL.salvia, ink: PAL.bianco }, items: [txt('Cucina di Anna', 30)] },
+  { id: 'natale', name: 'Natale', app: 'Natale: fiocchi di neve', v: { pattern: 'fiocchi', density: 7, seed: 5, lineW: 1.4, textGap: 5, base: PAL.rosso, ink: PAL.bianco }, items: [txt('Buon Natale', 30)] },
+  { id: 'esagoni', name: "Nido d'ape", app: "Nido d'ape", v: { pattern: 'esagoni', density: 14, lineW: 1.4, base: PAL.nero, ink: PAL.senape } },
+  { id: 'cornice', name: 'Cornice e nome', app: 'Liscio con cornice e nome', v: { pattern: 'nessuno', frame: true, frameW: 1.6, margin: 8, base: PAL.bianco, ink: PAL.terracotta }, items: [txt('Mila', 40)] },
+  { id: 'tm6-geo', model: 'tm6', name: 'Geometrico oro', app: 'TM6 linee geometriche', v: { pattern: 'triangoli', density: 6, seed: 7, lineW: 1.4, base: PAL.nero, ink: PAL.oro } },
+  { id: 'tm6-natale', model: 'tm6', name: 'Natale', app: 'TM6 Natale: fiocchi di neve', v: { pattern: 'fiocchi', density: 6, seed: 5, lineW: 1.4, textGap: 4, base: PAL.rosso, ink: PAL.bianco }, items: [txt('Buon Natale', 22, -4)] },
+  { id: 'tm6-onde', model: 'tm6', name: 'Onde con nome', app: 'TM6 onde con nome', v: { pattern: 'onde', density: 9, angle: 0, textGap: 4, base: PAL.salvia, ink: PAL.bianco }, items: [txt('Anna', 26)] },
+];
+/** Le idee per il robot scelto: TM7 le sue; TM6 le tre sue più quelle che non hanno una gemella */
+function presetList(st) {
+  if (st.model !== 'tm6') return PRESETS.filter((p) => !p.model);
+  return [...PRESETS.filter((p) => p.model === 'tm6'), ...PRESETS.filter((p) => !p.model && ['cristalli', 'linee', 'esagoni', 'cornice'].includes(p.id))];
 }
-
-/** Dipinge la faccia del coperchio. opts.progress 0..1 = quanto motivo è già "disegnato". */
-export function paintLid(fc, st, opts = {}) {
-  const M = MODELS[st.model] || MODELS.tm7;
-  const base = fil(st.base).hex, ink = fil(st.ink).hex;
-  const progress = opts.progress ?? 1;
-  const text = opts.text ?? st.text;
-  const resized = fc.size(M.W, M.D);
-  const P = PATTERNS[patIndex(st.pattern)];
-  const dotty = P.id === 'pois' || P.id === 'fiocchi';
-  const key = [st.model, st.base, st.ink, st.pattern, st.density, st.seed, st.frame, dotty ? text + '|' + st.font : ''].join('/');
-  const ctx = fc.ctx;
-
-  if (progress >= 1 && !resized && fc._key === key) fc.restore();
-  else {
-    fc.fill(base);
-    fc.mm();
-    ctx.save();
-    clipArea(ctx, M, MARGIN);
-    let areaInset = MARGIN;
-    if (st.frame) {
-      ctx.strokeStyle = ink; ctx.lineWidth = FRAME_W;
-      rrPath(ctx, M, MARGIN + FRAME_W / 2); ctx.stroke();
-      if (M.knob) { ctx.beginPath(); ctx.arc(M.knob.x, -M.knob.y, M.knob.r + MARGIN + FRAME_W / 2, 0, Math.PI * 2); ctx.stroke(); }
-      areaInset += FRAME_W + Math.max(2, FRAME_W);
-    }
-    ctx.restore();
-    if (P.id !== 'nessuno') {
-      let skipBox = null;
-      if (dotty && text) {
-        // pois e fiocchi restano interi: quelli sotto alla scritta si tolgono
-        const m = drawFittedText(ctx, text, { ...textOptions(M, st, 'rgba(0,0,0,0)', null), gap: 0 });
-        if (m.box) skipBox = { x0: m.box.x0 - TEXT_GAP, x1: m.box.x1 + TEXT_GAP, y0: m.box.y0 - TEXT_GAP, y1: m.box.y1 + TEXT_GAP };
-      }
-      ctx.save();
-      clipArea(ctx, M, areaInset);
-      const geo = patternGeometry(P.id, M, areaInset, { n: st.density, seed: st.seed, w: M.lineW, angle: P.angle || 0 });
-      drawPattern(ctx, geo, { ink, w: M.lineW, progress, skipBox });
-      ctx.restore();
-    }
-    if (progress >= 1) { fc.snapshot(); fc._key = key; } else fc._key = null;
-  }
-  fc.mm();
-  const m = drawFittedText(ctx, text, textOptions(M, st, ink, base));
-  fc.sparkle(base);
-  return { textSize: m.size, textW: m.w, textH: m.h };
+/** Applica un'idea: valori di partenza del generatore + quelli dell'idea. Senza scritte nell'idea, restano le tue. */
+function applyPreset(st, p) {
+  const model = p.model || st.model;
+  const s = { ...st, ...APP_DEFAULTS, ...p.v, model, _prevModel: model };
+  if (p.items) {
+    s.items = p.items.map((it, i) => ({ ...it, id: 'p' + i + newId() }));
+    if (!p.model && model === 'tm6') s.items = s.items.map((it) => ({ ...it, size: Math.round(it.size * 0.72 * 2) / 2, x: -3.5 }));
+  } else s.items = (st.items || []).map((it) => ({ ...it }));
+  return normalize(s);
 }
 
 // ----------------------------------------------------------------------------
 // La forma vera in 3D
 // ----------------------------------------------------------------------------
 function tm6Shape(M) {
-  const { W, D, R, knob } = M, x = W / 2, y = D / 2;
+  const { Wo: W, Do: D, Ro: R, knob } = M, x = W / 2, y = D / 2;
   const dx = knob.x - x, dy = Math.sqrt(knob.r ** 2 - dx ** 2), a = Math.atan2(dy, dx);
   const s = new THREE.Shape();
   s.moveTo(-x + R, -y);
@@ -272,8 +138,8 @@ function tm6Shape(M) {
   return s;
 }
 function tm6Rim(M) {
-  // sponde sopra, sotto e a sinistra; a destra (lato manopola) niente
-  const { W, D, R, rim } = M, x = W / 2, y = D / 2, xr = x - R, ri = Math.max(0.5, R - rim);
+  // sponde sopra, sotto e a sinistra; a destra (lato manopola) niente, punte tagliate in diagonale
+  const { Wo: W, Do: D, Ro: R, rim } = M, x = W / 2, y = D / 2, xr = x - R, ri = Math.max(0.5, R - rim);
   const s = new THREE.Shape();
   s.moveTo(xr, y);
   s.lineTo(-x + R, y);
@@ -291,32 +157,211 @@ function tm6Rim(M) {
   return s;
 }
 
-function buildLid(model, canvas, hex) {
-  const M = MODELS[model], g = new THREE.Group(), parts = [];
+/**
+ * Pareti della vaschetta TM7 come nel generatore: dritte, con lo smusso fuori in basso, la svasatura
+ * dentro (ultimi 3,2 mm, fino a lasciare 0,8 mm di parete) e la tacca davanti per la linguetta.
+ */
+function trayWalls(P, hex) {
+  const { Wo, Do, Ro, wall, H, T, notchW, notchH, lead } = P;
+  const lead1 = Math.max(0, wall - 0.8), EC = 0.4, zTop = H - T + 0.05;
+  const hx = Wo / 2 - Ro, hy = Do / 2 - Ro;
+  const r5 = Math.min(5, notchW / 2 - 1), flat = notchW / 2 - (notchH < r5 ? Math.sqrt(r5 * r5 - (r5 - notchH) ** 2) : r5);
+  const notchZ = (x) => {
+    const u = Math.abs(x) - flat, umax = notchW / 2 - flat;
+    if (u <= 0) return notchH;
+    if (u >= umax) return 0;
+    return notchH - (r5 - Math.sqrt(Math.max(0, r5 * r5 - u * u)));
+  };
+  // campioni lungo il giro: centro dell'arco (o punto sulla linea) e direzione verso fuori
+  const S = [];
+  const line = (x0, y0, x1, y1, nx, ny, front) => {
+    const L = Math.hypot(x1 - x0, y1 - y0), xs = [];
+    for (let t = 0; t < L; t += 3) xs.push(t);
+    if (front) for (let u = notchW / 2 - r5 - 1; u <= notchW / 2 + 0.6; u += 0.25) { xs.push(u + hx); xs.push(-u + hx); }
+    [...new Set(xs.map((t) => +t.toFixed(3)))].filter((t) => t > 0 && t < L).sort((a, b) => a - b)
+      .forEach((t) => { const x = x0 + ((x1 - x0) * t) / L, y = y0 + ((y1 - y0) * t) / L; S.push({ cx: x, cy: y, nx, ny, zb: front ? notchZ(x) : 0 }); });
+  };
+  const arc = (cx, cy, a0) => { for (let k = 0; k <= 14; k++) { const a = a0 + (k / 14) * (Math.PI / 2); S.push({ cx, cy, nx: Math.cos(a), ny: Math.sin(a), zb: 0 }); } };
+  line(-hx, -hy, hx, -hy, 0, -1, true); arc(hx, -hy, -Math.PI / 2);
+  line(hx, -hy, hx, hy, 1, 0); arc(hx, hy, 0);
+  line(hx, hy, -hx, hy, 0, 1); arc(-hx, hy, Math.PI / 2);
+  line(-hx, hy, -hx, -hy, -1, 0); arc(-hx, -hy, Math.PI);
+  const dIn = (z) => (lead > 0 ? wall - lead1 * Math.max(0, 1 - z / lead) : wall);
+  const prof = (zb) => [[0, zTop], [0, zb + EC], [EC, zb], [dIn(zb), zb], [wall, Math.max(lead, zb)], [wall, zTop]];
+  const pos = [], uv = [], idx = [];
+  const n = S.length, NS = 5;
+  let s = 0;
+  const sAt = [];
+  for (let i = 0; i < n; i++) { if (i) s += Math.hypot(S[i].cx + S[i].nx * Ro - S[i - 1].cx - S[i - 1].nx * Ro, S[i].cy + S[i].ny * Ro - S[i - 1].cy - S[i - 1].ny * Ro); sAt.push(s); }
+  for (let i = 0; i < n; i++) {
+    const p = S[i], pr = prof(p.zb);
+    for (let k = 0; k < NS; k++) for (const [d, z] of [pr[k], pr[k + 1]]) {
+      pos.push(p.cx + p.nx * (Ro - d), p.cy + p.ny * (Ro - d), z);
+      uv.push(sAt[i], z + (k === 2 ? d : 0));
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    for (let k = 0; k < NS; k++) {
+      const a = i * NS * 2 + k * 2, b = j * NS * 2 + k * 2;
+      idx.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const mat = bodyMat(hex, true);
+  mat.side = THREE.DoubleSide;
+  const mesh = new THREE.Mesh(geo, mat);
+  return { mesh, setColor(c) { mat.color.set(c); }, dispose() { geo.dispose(); mat.dispose(); } };
+}
+
+let _shadowTex = null;
+function contactShadow(P) {
+  if (!_shadowTex) {
+    const c = document.createElement('canvas');
+    c.width = 512; c.height = 360;
+    const x = c.getContext('2d');
+    x.filter = 'blur(22px)';
+    x.fillStyle = 'rgba(0,0,0,0.62)';
+    x.beginPath(); x.roundRect(70, 64, 372, 232, 40); x.fill();
+    _shadowTex = new THREE.CanvasTexture(c);
+    _shadowTex.colorSpace = THREE.SRGBColorSpace;
+  }
+  const geo = new THREE.PlaneGeometry(P.Wo * 1.38, P.Do * 1.55);
+  const mat = new THREE.MeshBasicMaterial({ map: _shadowTex, transparent: true, depthWrite: false, opacity: 0.85 });
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(2.5, -5, -P.H / 2 - 1.2);
+  m.renderOrder = -1;
+  return { mesh: m, setColor() {}, dispose() { geo.dispose(); mat.dispose(); }, noOffset: true };
+}
+
+function buildLid(model, painter, hex) {
+  const P = MODELS[model], g = new THREE.Group(), parts = [];
+  const surface = painter.surf;
   if (model === 'tm6') {
-    const plate = makePlate({ shape: tm6Shape(M), thickness: M.T, bevel: 0.45, canvas, w: M.W, h: M.D, z0: M.rim, hex });
-    const rim = makeBody({ shape: tm6Rim(M), height: M.rim + 0.05, z0: 0, hex });
+    const plate = makePlate({ shape: tm6Shape(P), thickness: P.T, bevel: 0.45, canvas: painter.F, surface, bumpScale: 0.9, w: P.Wo, h: P.Do, z0: P.rimH, hex });
+    const rim = makeBody({ shape: tm6Rim(P), height: P.rimH + 0.05, z0: 0, hex });
     parts.push(plate, rim);
     g.userData.plate = plate;
   } else {
-    const plate = makePlate({ shape: roundRectShape(M.W, M.D, M.R), thickness: M.T, bevel: 0.6, canvas, w: M.W, h: M.D, z0: M.H - M.T, hex });
-    const ring = roundRectShape(M.W, M.D, M.R);
-    ring.holes.push(roundRectShape(M.W - 2 * M.wall, M.D - 2 * M.wall, M.R - M.wall, new THREE.Path()));
-    const walls = makeBody({ shape: ring, height: M.H - M.T + 0.05, z0: 0, hex });
-    parts.push(plate, walls);
+    const plate = makePlate({ shape: roundRectShape(P.Wo, P.Do, P.Ro), thickness: P.T, bevel: 0.6, canvas: painter.F, surface, bumpScale: 0.9, w: P.Wo, h: P.Do, z0: P.H - P.T, hex });
+    parts.push(plate, trayWalls(P, hex));
     g.userData.plate = plate;
   }
-  parts.forEach((p) => { p.mesh.position.z = -M.H / 2; g.add(p.mesh); });
+  parts.forEach((p) => { p.mesh.position.z = -P.H / 2; g.add(p.mesh); });
+  const sh = contactShadow(P);
+  g.add(sh.mesh); parts.push(sh);
   g.userData.parts = parts;
   return g;
 }
 
 // ----------------------------------------------------------------------------
+// Anteprima piatta (copertina e vecchie chiamate): dipinge la faccia su un FacePainter
+// ----------------------------------------------------------------------------
+export function paintLid(painter, st, opts = {}) {
+  normalize(st);
+  painter.paint(st, opts);
+  const t = st.items.find((it) => it.kind === 'text');
+  const h = t ? itemHalf(t) : { hw: 0, hh: 0 };
+  return { textSize: t?.size || 0, textW: h.hw * 2, textH: h.hh * 2 };
+}
+
+// ----------------------------------------------------------------------------
+// Codici
+//   vecchi (fino a novembre 2026):  MB7-<9 caratteri + controllo>-Scritta
+//   nuovi:  MB7-v2<parametri><elementi><controllo>-Scritta1-Scritta2…
+//   v2 = base ink ink3 · motivo · quantità(2) · variante(2) · cornice/inciso · lineW×10(2) · angolo+90(2)
+//        · margine×2(2) · frameW×10(2) · spazio×2(1) · n. elementi(1) · per elemento:
+//        tipo/carattere/colore(1) · grandezza×2(2) · (x+300)×2(2) · (y+300)×2(2) · rot+180(2) [· immagine: altezza×2(2)]
+// ----------------------------------------------------------------------------
+const V2 = 'v2';
+function encodeV2(st) {
+  const items = st.items.filter((it) => it.kind !== 'text' || it.text);
+  let p = V2 + b36(st.base) + b36(st.ink) + b36(st.ink3) + b36(patIndex(st.pattern)) + b36(st.density, 2) + b36(st.seed, 2)
+    + b36((st.frame ? 1 : 0) + (st.mode === 'inciso' ? 2 : 0)) + b36(st.lineW * 10, 2) + b36(st.angle + 90, 2)
+    + b36(st.margin * 2, 2) + b36(st.frameW * 10, 2) + b36(st.textGap * 2) + b36(items.length);
+  const texts = [];
+  for (const it of items) {
+    const c3 = it.color === 'c3' ? 1 : 0;
+    if (it.kind === 'text') {
+      p += b36(it.font * 2 + c3) + b36(it.size * 2, 2);
+      texts.push(it.text);
+    } else p += b36(20 + c3) + b36(it.w * 2, 2);
+    p += b36((it.x + 300) * 2, 2) + b36((it.y + 300) * 2, 2) + b36(it.rot + 180, 2);
+    if (it.kind !== 'text') p += b36(Math.min(1295, it.h * 2), 2);
+  }
+  return packCode(st.model === 'tm6' ? 'MB6' : 'MB7', p, texts);
+}
+const BAD = { ok: false, error: 'Nel codice c\'è un valore che non conosco: forse è stato copiato male.' };
+function decodeV2(u) {
+  const p = u.params;
+  let i = 2;
+  const take = (n) => { if (i + n > p.length) throw new Error('corto'); const v = un36(p.slice(i, i + n)); i += n; if (!Number.isFinite(v)) throw new Error('nan'); return v; };
+  try {
+    const st = { model: u.prefix === 'MB6' ? 'tm6' : 'tm7' };
+    st.base = take(1); st.ink = take(1); st.ink3 = take(1);
+    const pat = PATTERNS[take(1)];
+    if (!pat) return BAD;
+    st.pattern = pat.id;
+    st.density = take(2); st.seed = take(2);
+    const fl = take(1); st.frame = !!(fl & 1); st.mode = fl & 2 ? 'inciso' : 'intarsio';
+    st.lineW = take(2) / 10; st.angle = take(2) - 90; st.margin = take(2) / 2; st.frameW = take(2) / 10; st.textGap = take(1) / 2;
+    const n = take(1);
+    if (n > MAX_ITEMS) return BAD;
+    st.items = [];
+    let t = 0;
+    for (let k = 0; k < n; k++) {
+      const head = take(1), size = take(2) / 2, x = take(2) / 2 - 300, y = take(2) / 2 - 300, rot = take(2) - 180;
+      const color = head % 2 ? 'c3' : 'c2';
+      if (head < 20) {
+        if (t >= u.texts.length) return { ok: false, error: 'Nel codice manca una scritta: forse è stato copiato a metà.' };
+        st.items.push({ id: 't' + k + newId(), kind: 'text', text: cleanText(u.texts[t++], MAX_TEXT), font: Math.floor(head / 2), size, x, y, rot, color });
+      } else if (head < 22) {
+        const h = take(2) / 2;
+        st.items.push({ id: 'i' + k + newId(), kind: 'img', w: size, h, x, y, rot, color });
+      } else return BAD;
+    }
+    if (i !== p.length) return { ok: false, error: 'Il codice del coperchio ha qualche carattere in più.' };
+    st._prevModel = st.model;
+    if (!(st.base < FILAMENTS.length) || !(st.ink < FILAMENTS.length) || !(st.ink3 < FILAMENTS.length) || st.items.some((it) => it.kind === 'text' && !(it.font < FONTS.length))) return BAD;
+    return { ok: true, state: st };
+  } catch {
+    return { ok: false, error: 'Il codice del coperchio è incompleto.' };
+  }
+}
+/** Codici vecchi: 9 caratteri (base, ink, motivo, carattere, cornice, quantità ×2, variante ×2) */
+function decodeV1(u) {
+  const p = u.params;
+  const st = {
+    model: u.prefix === 'MB6' ? 'tm6' : 'tm7',
+    base: un36(p[0]), ink: un36(p[1]), pattern: PATTERNS[+p[2]]?.id, font: +p[3], frame: p[4] === '1',
+    density: parseInt(p.slice(5, 7), 10), seed: un36(p.slice(7, 9)), text: cleanText(u.texts[0] || '', 20),
+  };
+  if (!(st.base < FILAMENTS.length) || !(st.ink < FILAMENTS.length) || !st.pattern || st.pattern === 'voronoi' || !(st.font < FONTS.length)
+    || !Number.isFinite(st.density) || !Number.isFinite(st.seed)) return BAD;
+  // i valori che allora erano fissi
+  Object.assign(st, { ink3: BIANCO, lineW: st.model === 'tm6' ? 1.4 : 1.6, angle: PAT(st.pattern).angle || 0, margin: 4, frameW: 1.6, textGap: 3, mode: 'intarsio', legacy: 1 });
+  st.items = st.text ? [legacyItem(st)] : [];
+  delete st.text; delete st.font;
+  st._prevModel = st.model;
+  return { ok: true, state: st };
+}
+
+// ----------------------------------------------------------------------------
+// Nomi e testi
+// ----------------------------------------------------------------------------
+const mm = (v) => String(+(+v).toFixed(1)).replace('.', ',');
+const fname = (i) => fil(i).name;
+const liveItems = (st) => st.items.filter((it) => it.kind !== 'text' || it.text);
+const APP_FONT = (i) => FONTS[i]?.name || 'Great Vibes';
+
+// ----------------------------------------------------------------------------
 // Il plugin
 // ----------------------------------------------------------------------------
-const NERO = filIndex('nero'), ROSSO = filIndex('rosso-scarlatto');
-
-export default {
+const plugin = {
   id: 'coperchio',
   nome: 'Coperchio copri-display',
   prefixes: ['MB6', 'MB7'],
@@ -324,150 +369,210 @@ export default {
   maxText: MAX_TEXT,
 
   defaults() {
-    return { model: 'tm7', base: NERO, ink: ROSSO, pattern: 'linee', density: 14, seed: 12, text: 'Giulia', font: 0, frame: false };
+    return {
+      model: 'tm7', _prevModel: 'tm7', base: NERO, ink: ROSSO, ink3: BIANCO, pattern: 'linee', density: 14, seed: 12,
+      lineW: 1.6, angle: 30, margin: 4, frame: false, frameW: 1.6, textGap: 3, mode: 'intarsio',
+      items: [{ id: 't1', kind: 'text', text: 'Giulia', font: 0, size: 46, x: 0, y: 0, rot: 0, color: 'c2' }],
+    };
   },
 
   // Lo schema dei comandi: il motore del configuratore li disegna da solo
   controls: [
+    presetsControl(presetList, applyPreset),
     { key: 'model', type: 'segment', label: 'Il tuo robot', options: [
       { v: 'tm7', label: 'TM7', sub: 'vaschetta 252 × 169 mm' },
       { v: 'tm6', label: 'TM6', sub: 'lastra 181 × 117 mm' },
     ] },
-    { key: 'text', type: 'text', label: 'Il nome o la scritta', max: MAX_TEXT, placeholder: 'Es. Giulia, Famiglia Rossi…' },
-    { key: 'font', type: 'font', label: 'Il carattere' },
+    layoutControl(),
     { key: 'base', type: 'color', label: 'Colore del coperchio' },
-    { key: 'ink', type: 'color', label: 'Colore di scritta e motivo' },
-    { key: 'pattern', type: 'tiles', label: 'Il motivo di fondo', options: PATTERNS.map((p) => ({ v: p.id, label: p.name })) },
-    { key: 'density', type: 'range', label: 'Quanto motivo', min: 3, max: 24, lo: 'poco', hi: 'tanto', show: (s) => s.pattern !== 'nessuno' },
-    { key: 'seed', type: 'seed', label: 'Disegno', button: 'Cambia disegno', show: (s) => PATTERNS[patIndex(s.pattern)].seeded },
+    { key: 'ink', type: 'color', label: 'Colore di scritte e motivo', show: (s) => s.mode !== 'inciso' },
+    { key: 'ink3', type: 'color', label: 'Terzo colore (per gli elementi che lo usano)', show: (s) => s.mode !== 'inciso' && s.items.some((it) => it.color === 'c3') },
+    { key: 'pattern', type: 'tiles', label: 'Il motivo di fondo', options: TILE_ORDER.map((id) => ({ v: id, label: PAT(id).name })) },
+    { key: 'density', type: 'range', label: 'Quanto motivo', min: 2, max: 40, lo: 'poco', hi: 'tanto', show: (s) => s.pattern !== 'nessuno' },
+    { key: 'seed', type: 'seed', label: 'Disegno', button: 'Cambia disegno', show: (s) => PAT(s.pattern).seeded },
     { key: 'frame', type: 'toggle', label: 'Cornice lungo il bordo' },
+    // opzioni avanzate (in un gruppo che si apre)
+    { key: 'mode', type: 'segment', adv: true, label: 'Stile', options: [
+      { v: 'intarsio', label: 'Intarsio', sub: 'due colori, a filo' },
+      { v: 'inciso', label: 'Inciso', sub: 'un colore, scavato' },
+    ] },
+    { key: 'lineW', type: 'range', adv: true, label: 'Spessore delle linee', min: 0.8, max: 6, step: 0.1, fmt: (v) => mm(v) + ' mm', lo: 'fini', hi: 'grosse', show: (s) => LINES(s.pattern) },
+    { key: 'angle', type: 'range', adv: true, label: 'Inclinazione', min: -90, max: 90, step: 5, fmt: (v) => v + '°', show: (s) => ANGLED(s.pattern) },
+    { key: 'margin', type: 'range', adv: true, label: 'Distanza dal bordo', min: 3, max: 30, step: 0.5, fmt: (v) => mm(v) + ' mm' },
+    { key: 'frameW', type: 'range', adv: true, label: 'Spessore della cornice', min: 0.8, max: 6, step: 0.1, fmt: (v) => mm(v) + ' mm', show: (s) => s.frame },
+    { key: 'textGap', type: 'range', adv: true, label: 'Spazio attorno a scritte e immagini', min: 0, max: 15, step: 0.5, fmt: (v) => mm(v) + ' mm', show: (s) => liveItems(s).length > 0 && (s.pattern !== 'nessuno' || s.frame || s.items.some((it, i) => it.kind === 'text' && s.items.slice(0, i).some((o) => o.kind !== 'text'))) },
   ],
 
   /** Dopo un cambio: sistema i valori che dipendono da altri */
   onChange(st, key) {
-    if (key === 'pattern') { const d = PATTERNS[patIndex(st.pattern)].def; if (d) st.density = d; }
-    st.text = cleanText(st.text, MAX_TEXT);
-    st.density = clamp(Math.round(st.density) || 7, 2, 40);
-    st.seed = clamp(Math.round(st.seed) || 1, 1, 999);
+    if (key === 'pattern') {
+      const P = PAT(st.pattern);
+      st.density = P.def;
+      if (ANGLED(st.pattern)) st.angle = P.angle;
+    }
+    normalize(st);
+    if (st._prevModel && st._prevModel !== st.model) adaptModel(st, st._prevModel, st.model);
+    st._prevModel = st.model;
   },
 
   randomize(st) {
-    const r = Math.random;
-    const pick = (n) => Math.floor(r() * n);
+    const r = Math.random, pick = (n) => Math.floor(r() * n);
     let base, ink, tries = 0;
     do { base = pick(FILAMENTS.length); ink = pick(FILAMENTS.length); } while (contrast(fil(base).hex, fil(ink).hex) < 3 && ++tries < 60);
-    const P = PATTERNS[1 + pick(PATTERNS.length - 1)];
-    Object.assign(st, { base, ink, pattern: P.id, density: clamp(P.def + pick(7) - 3, 3, 24), seed: 1 + pick(999), font: pick(FONTS.length), frame: r() < 0.25 });
+    const ids = TILE_ORDER.filter((x) => x !== 'nessuno'), P = PAT(ids[pick(ids.length)]);
+    Object.assign(st, { base, ink, pattern: P.id, density: clamp(P.def + pick(7) - 3, 3, 24), seed: 1 + pick(999), frame: r() < 0.25, angle: ANGLED(P.id) ? [-30, 0, 30, 45][pick(4)] : st.angle });
+    st.items = st.items.map((it) => (it.kind === 'text' ? { ...it, font: pick(FONTS.length) } : it));
   },
 
   warnings(st) {
-    const out = [];
-    if (contrast(fil(st.base).hex, fil(st.ink).hex) < 1.6) out.push('Questi due colori sono molto simili: scritta e motivo si vedranno poco.');
-    if (!st.text.trim() && st.pattern === 'nessuno' && !st.frame) out.push('Così il coperchio è tutto liscio: aggiungi un nome o un motivo.');
+    const out = [], M = MODELS[st.model];
+    const items = liveItems(st);
+    if (st.mode !== 'inciso' && contrast(fil(st.base).hex, fil(st.ink).hex) < 1.6) out.push('Questi due colori sono molto simili: scritte e motivo si vedranno poco.');
+    if (st.mode !== 'inciso' && items.some((it) => it.color === 'c3') && contrast(fil(st.base).hex, fil(st.ink3).hex) < 1.6) out.push('Il terzo colore è molto simile al colore del coperchio.');
+    if (!items.length && st.pattern === 'nessuno' && !st.frame) out.push('Così il coperchio è tutto liscio: aggiungi una scritta o un motivo.');
+    if (items.some((it) => itemCut(M, st, it))) out.push('Una parte di scritte o immagini esce dalla linea tratteggiata: quella parte non si vede sul pezzo.');
+    const imgs = items.filter((it) => it.kind !== 'text');
+    if (imgs.length) out.push(imgs.length === 1
+      ? 'Hai messo un\'immagine tua: su Etsy, oltre al codice, carica lo stesso file nel campo per i file dell\'annuncio.'
+      : `Hai messo ${imgs.length} immagini tue: su Etsy, oltre al codice, carica gli stessi file (nello stesso ordine) nel campo per i file dell'annuncio.`);
     return out;
   },
 
-  encode(st) {
-    const params = b36(st.base) + b36(st.ink) + String(patIndex(st.pattern)) + String(clamp(st.font, 0, 9)) + (st.frame ? '1' : '0')
-      + String(clamp(st.density, 0, 99)).padStart(2, '0') + b36(st.seed, 2);
-    return packCode(st.model === 'tm6' ? 'MB6' : 'MB7', params, [cleanText(st.text, MAX_TEXT)]);
-  },
+  encode(st) { normalize(st); return encodeV2(st); },
 
   decode(u) {
     const p = u.params;
-    if (p.length !== 9) return { ok: false, error: 'Il codice del coperchio è incompleto o ha qualche carattere in più.' };
-    const st = {
-      model: u.prefix === 'MB6' ? 'tm6' : 'tm7',
-      base: un36(p[0]), ink: un36(p[1]), pattern: PATTERNS[+p[2]]?.id, font: +p[3], frame: p[4] === '1',
-      density: parseInt(p.slice(5, 7), 10), seed: un36(p.slice(7, 9)), text: cleanText(u.texts[0] || '', MAX_TEXT),
-    };
-    if (!(st.base < FILAMENTS.length) || !(st.ink < FILAMENTS.length) || !st.pattern || !(st.font < FONTS.length)
-      || !Number.isFinite(st.density) || !Number.isFinite(st.seed)) return { ok: false, error: 'Nel codice c\'è un valore che non conosco: forse è stato copiato male.' };
-    st.density = clamp(st.density, 2, 40); st.seed = clamp(st.seed, 1, 999);
-    return { ok: true, state: st };
+    if (p.length === 9) return decodeV1(u);
+    if (p.startsWith(V2)) return decodeV2(u);
+    return { ok: false, error: 'Il codice del coperchio è incompleto o ha qualche carattere in più.' };
   },
 
   summary(st) {
-    const P = PATTERNS[patIndex(st.pattern)];
+    const P = PAT(st.pattern), items = liveItems(st);
     const mot = P.id === 'nessuno' ? 'nessun motivo' : `motivo ${P.name} (${st.density}${P.seeded ? ', var. ' + st.seed : ''})`;
+    const texts = items.filter((it) => it.kind === 'text').map((it) => `«${it.text}» ${FONTS[it.font].name}`);
+    const imgs = items.length - texts.length;
     return [
-      MODELS[st.model].label, `coperchio ${fil(st.base).name}`, `scritta ${fil(st.ink).name}`, mot,
-      FONTS[st.font].name, st.frame ? 'con cornice' : null, st.text ? `«${st.text}»` : 'senza scritta',
+      MODELS[st.model].label, `coperchio ${fname(st.base)}`,
+      st.mode === 'inciso' ? 'inciso (un colore)' : `disegno ${fname(st.ink)}`,
+      st.mode !== 'inciso' && items.some((it) => it.color === 'c3') ? `terzo colore ${fname(st.ink3)}` : null,
+      mot, st.frame ? 'con cornice' : null,
+      texts.length ? texts.join(', ') : 'senza scritte',
+      imgs ? `${imgs} ${imgs === 1 ? 'immagine' : 'immagini'} da caricare su Etsy` : null,
     ].filter(Boolean).join(' · ');
   },
 
-  /** Scheda completa per il laboratorio: tutti i parametri con i nomi del generatore */
-  spec(st, metrics = {}) {
-    const M = MODELS[st.model], P = PATTERNS[patIndex(st.pattern)];
-    const mm = (v) => String(+(+v).toFixed(1)).replace('.', ',');
-    const rows = [
-      ['Robot', st.model === 'tm6' ? 'TM6 (lastra con sponde e incavo per la manopola, 181,5 × 117,5 mm)' : 'TM7 (copri-display a vaschetta, 252,4 × 169,4 × 13 mm)'],
-      ['Colore coperchio (c1)', `${fil(st.base).name}`],
-      ['Colore disegno (c2)', `${fil(st.ink).name}`],
-      ['Motivo', `${P.app}  [${P.id}]`],
-    ];
+  /** Scheda completa per il laboratorio: ogni parametro con il nome e la chiave del generatore */
+  spec(st) {
+    normalize(st);
+    const P = PAT(st.pattern), M = MODELS[st.model];
+    const rows = [];
+    const r = (label, value, key) => rows.push([label, value, key]);
+    if (st.legacy) r('Attenzione', 'Codice della prima versione del sito: allora l\'anteprima mostrava il motivo capovolto sopra/sotto (e i fiocchi con un altro disegno). Qui sotto ci sono i valori per il generatore; se il cliente ha uno screenshot, confrontalo.', '');
+    r('Robot', st.model === 'tm6' ? 'TM6 (lastra con sponde e incavo per la manopola, 181 × 117 mm)' : 'TM7 (copri-display a vaschetta, 252 × 169 mm)', 'model = ' + st.model);
+    r('Motivo', P.app, 'pattern = ' + P.id);
     if (P.id !== 'nessuno') {
-      rows.push(['Quantità (linee / celle in larghezza)', String(st.density)]);
-      if (P.id !== 'pois' && P.id !== 'fiocchi') rows.push(['Spessore delle linee', `${mm(M.lineW)} mm`]);
-      if (P.id === 'onde' || P.id === 'righe') rows.push(['Inclinazione', `${P.angle}°`]);
-      if (P.seeded) rows.push(['Variante', `${st.seed}  (nel generatore il disegno può venire un po' diverso: fa fede l'anteprima qui accanto)`]);
+      r('Quantità (linee / celle in larghezza)', String(st.density), 'density');
+      if (LINES(P.id)) r('Spessore delle linee (mm)', mm(st.lineW), 'lineW');
+      if (ANGLED(P.id)) r('Inclinazione (°)', String(st.angle), 'angle');
+      if (P.seeded) r('Variante (cambia il disegno)', String(st.seed), 'seed');
     }
-    rows.push(['Distanza dal bordo', `${MARGIN} mm`]);
-    rows.push(['Cornice lungo il bordo', st.frame ? `sì, ${mm(FRAME_W)} mm` : 'no']);
-    rows.push(['Scritta', st.text ? `«${st.text}»` : '(nessuna)']);
-    if (st.text) {
-      rows.push(['Carattere', FONTS[st.font].name]);
-      rows.push(['Posizione scritta', M.knob ? 'al centro, 3 mm verso sinistra (per l\'incavo)' : 'al centro (x 0, y 0)']);
-      if (metrics.textW) rows.push(['Grandezza scritta (circa)', `larga ${mm(metrics.textW)} mm, alta ${mm(metrics.textH)} mm · corpo ${mm(metrics.textSize)}`]);
-      if (P.id !== 'nessuno') rows.push(['Spazio libero attorno alla scritta', `${TEXT_GAP} mm`]);
-    }
-    rows.push(['Stile', 'Intarsio bicolore a filo']);
+    r('Distanza dal bordo (mm)', mm(st.margin), 'margin');
+    r('Cornice lungo il bordo', st.frame ? 'sì' : 'no', 'frame');
+    if (st.frame) r('Spessore cornice (mm)', mm(st.frameW), 'frameW');
+    r('Scritte e disegni SVG', 'Così come sono (nessuna modifica)', 'itemEdit = esatti');
+    const items = liveItems(st);
+    if (!items.length) r('Piano del coperchio', '(nessun elemento)', 'items = []');
+    let ni = 0;
+    items.forEach((it, i) => {
+      const where = `x ${mm(it.x)} · y ${mm(it.y)} · rotazione ${it.rot}° · colore ${it.color}`;
+      if (it.kind === 'text') {
+        const f = FONTS[it.font], extra = f.app ? '' : ' (nel generatore aggiungilo come font tuo)';
+        r(`Piano del coperchio · elemento ${i + 1}`, `Scritta «${it.text}» · font ${f.name}${extra} · altezza lettere ${mm(it.size)} mm · ${where}`, 'items[' + i + '] text');
+      } else {
+        ni++;
+        r(`Piano del coperchio · elemento ${i + 1}`, `Immagine del cliente n. ${ni} (il file è nell'ordine Etsy) · larga ${mm(it.w)} mm (alta circa ${mm(it.h)} mm) · ${where}`, 'items[' + i + '] svg');
+      }
+    });
+    if (items.length) r('Spazio libero attorno a scritte e disegni (mm)', mm(st.textGap), 'textGap');
+    r('Stile', st.mode === 'inciso' ? 'Inciso (un colore)' : 'Intarsio bicolore a filo (AMS)', 'mode = ' + st.mode);
+    r('Profondità del disegno (mm)', mm(DEPTH), 'depth');
+    r('Colore coperchio', fname(st.base), 'c1');
+    if (st.mode !== 'inciso') r('Colore disegno', fname(st.ink), 'c2');
+    if (st.mode !== 'inciso' && items.some((it) => it.color === 'c3')) r('Terzo colore (per gli elementi che lo usano)', fname(st.ink3), 'c3');
+    r('Gioco in più per lato (mm)', '0', 'play');
+    if (items.some((it) => itemCut(M, st, it))) r('Nota', 'Una parte di scritte o disegni esce dalla linea tratteggiata: nel generatore quella parte non si stampa.', '');
     return rows;
+  },
+
+  /** Parametri per il generatore (stesse chiavi e stesso formato degli elementi) */
+  appParams(st) {
+    normalize(st);
+    const items = liveItems(st);
+    const out = {
+      model: st.model, pattern: st.pattern, density: st.density, lineW: st.lineW, angle: st.angle, seed: st.seed,
+      margin: st.margin, frame: st.frame, frameW: st.frameW, itemEdit: 'esatti',
+      items: items.filter((it) => it.kind === 'text').map((it) => ({ id: it.id, kind: 'text', text: it.text, font: APP_FONT(it.font), size: it.size, x: it.x, y: it.y, rot: it.rot, color: it.color })),
+      textGap: st.textGap, mode: st.mode, depth: DEPTH,
+      c1: fil(st.base).hex.toLowerCase(), c2: fil(st.ink).hex.toLowerCase(), c3: fil(st.ink3).hex.toLowerCase(), play: 0,
+      _filamenti: { c1: fname(st.base), c2: fname(st.ink), c3: fname(st.ink3) },
+    };
+    const imgs = items.map((it, i) => ({ it, i })).filter(({ it }) => it.kind !== 'text');
+    if (imgs.length) {
+      out._immaginiDaCaricare = imgs.map(({ it, i }, n) => ({ id: it.id, kind: 'svg', name: `immagine ${n + 1} del cliente (file nell'ordine Etsy)`, w: it.w, x: it.x, y: it.y, rot: it.rot, color: it.color, posizioneNellaLista: i }));
+    }
+    return out;
   },
 
   /** Miniatura per le tessere di scelta del motivo */
   thumb(canvas, key, value, st) {
     if (key !== 'pattern') return;
-    const T = { W: 66, D: 44, R: 5, lineW: 1.5, knob: null };
-    const s = canvas.width / T.W, ctx = canvas.getContext('2d');
+    const T = { Wo: 66, Do: 44, Ro: 5, knob: null };
+    const s = canvas.width / T.Wo, ctx = canvas.getContext('2d');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.setTransform(s, 0, 0, s, canvas.width / 2, canvas.height / 2);
+    ctx.setTransform(s, 0, 0, -s, canvas.width / 2, canvas.height / 2);
     ctx.save();
-    rrPath(ctx, T, 0); ctx.clip();
-    ctx.fillStyle = fil(st.base).hex; ctx.fillRect(-T.W, -T.D, 2 * T.W, 2 * T.D);
+    ctx.beginPath(); ctx.roundRect(-T.Wo / 2, -T.Do / 2, T.Wo, T.Do, T.Ro); ctx.clip();
+    ctx.fillStyle = fil(st.base).hex; ctx.fillRect(-T.Wo, -T.Do, 2 * T.Wo, 2 * T.Do);
     if (value !== 'nessuno') {
-      const n = { linee: 9, triangoli: 4, onde: 6, righe: 7, esagoni: 5, pois: 6 }[value];
-      const geo = value === 'fiocchi'
-        ? { lines: [], dots: [], flakes: [{ x: -19, y: -5, r: 9, rot: 0.2 }, { x: 7, y: 8, r: 11, rot: 0.5 }, { x: 23, y: -11, r: 6, rot: 0 }, { x: -3, y: -14, r: 4, rot: 0.3 }, { x: -23, y: 14, r: 4.5, rot: 0.1 }, { x: 26, y: 13, r: 3.5, rot: 0.4 }] }
-        : patternGeometry(value, T, 1.5, { n, seed: 4, w: T.lineW, angle: PATTERNS[patIndex(value)].angle || 0 });
-      drawPattern(ctx, geo, { ink: fil(st.ink).hex, w: T.lineW });
+      const n = { linee: 9, triangoli: 4, onde: 6, righe: 7, esagoni: 6, pois: 6, fiocchi: 3, voronoi: 4 }[value];
+      const ink = st.mode === 'inciso' ? 'rgba(0,0,0,.45)' : fil(st.ink).hex;
+      const { geo } = lidGeometry({ model: '_thumb', pattern: value, density: n, lineW: 1.3, angle: PAT(value).angle ?? 30, seed: 4, margin: 3, frame: false, textGap: 0 }, []);
+      ctx.save(); clipArea(ctx, T, 3);
+      drawGeometry(ctx, geo, 1.3, ink, T, 3);
+      ctx.restore();
     }
     ctx.restore();
   },
 
-  /** L'anteprima 3D. Restituisce l'oggetto da mettere nel Viewer3D e la funzione che lo aggiorna. */
+  /** L'anteprima 3D: l'oggetto da mettere nel Viewer3D e la funzione che lo aggiorna */
   createPreview(opts = {}) {
-    const fc = new FaceCanvas(opts.maxPx);
+    const painter = new FacePainter({ maxPx: opts.maxPx || (isSmallScreen() ? 2048 : 4096), pxmm: 10, surface: true, sparkle: true });
     const root = new THREE.Group();
     let lid = null, model = null;
     return {
       object: root,
-      canvas: fc.canvas,
-      size: (st) => ({ w: MODELS[st.model].W, h: MODELS[st.model].D }),
+      get canvas() { return painter.F; },
+      size: (st) => ({ w: MODELS[st.model].Wo, h: MODELS[st.model].Do }),
       update(st, o = {}) {
-        const metrics = paintLid(fc, st, o);
+        const metrics = paintLid(painter, st, o);
         if (model !== st.model) {
           if (lid) { root.remove(lid); lid.userData.parts.forEach((p) => p.dispose()); }
-          lid = buildLid(st.model, fc.canvas, fil(st.base).hex);
+          lid = buildLid(st.model, painter, fil(st.base).hex);
           root.add(lid);
           model = st.model;
         }
         lid.userData.parts.forEach((p) => p.setColor(fil(st.base).hex));
-        lid.userData.plate.texture.needsUpdate = true;
+        const pl = lid.userData.plate;
+        pl.texture.needsUpdate = true;
+        if (pl.surface) pl.surface.needsUpdate = true;
         return metrics;
       },
       dispose() { if (lid) lid.userData.parts.forEach((p) => p.dispose()); },
     };
   },
 };
+DIMS._thumb = { Wo: 66, Do: 44, Ro: 5, knob: null };
+export default plugin;
+export { MIN_MARGIN };

@@ -88,6 +88,11 @@ Il resto (finestra 3D, pulsanti, codice, link da condividere, area laboratorio) 
   poi ci sono le scelte, una lettera di controllo e la scritta, che resta leggibile.
 - In `codice.html` si incolla il codice (o un link intero) e si ottengono anteprima e tutti i parametri con i nomi del generatore.
   Se la lettera di controllo non torna, la pagina avvisa che il codice forse è stato copiato male.
+- Coperchi: dal 30/11/2026 i codici nuovi cominciano con `MB7-v2…` / `MB6-v2…` e contengono tutto (motivo, spessori,
+  cornice, spazio libero, stile, tre colori e ogni scritta o immagine con posizione, grandezza e rotazione; le scritte
+  in fondo, una per pezzo di codice). I codici vecchi (`MB7-c4100140cn-Giulia`) si leggono ancora. Le immagini dei
+  clienti non stanno nel codice: il cliente carica lo stesso file su Etsy. In `codice.html` il pulsante
+  «Copia parametri per l'app» copia i parametri con le chiavi del generatore.
 - **Non cambiare l'ordine** dei colori in `js/config.js` né dei motivi e dei caratteri: i codici già dati ai clienti
   cambierebbero significato. Le cose nuove si aggiungono sempre **in fondo** agli elenchi.
 
