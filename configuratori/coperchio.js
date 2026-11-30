@@ -4,11 +4,14 @@
 // stessa matematica, cornice, spazio libero, più scritte e immagini libere,
 // intarsio o inciso, tre colori. È solo un'anteprima: niente file da stampare.
 // ============================================================================
-import { FILAMENTS, FONTS, fil, filIndex, clamp, cleanText, contrast, b36, un36, packCode } from '../js/config.js';
+import { FILAMENTS, FONTS as OLD_SITE_FONTS, fil, filIndex, clamp, cleanText, contrast, b36, un36, packCode } from '../js/config.js';
 import { THREE, makePlate, makeBody, roundRectShape, bodyMat, isSmallScreen } from '../js/cover3d.js';
 import { DIMS, MIN_MARGIN } from './coperchio-motivi.js';
-import { FacePainter, IMAGES, MAX_ITEMS, MAX_TEXT, fitTextSize, fillDefaults, itemCut, itemHalf, drawGeometry, clipArea, lidGeometry } from './coperchio-faccia.js';
+import { APP_FONTS, DEFAULT_FONT, OLD_FONTS, OLD_TO_APP, fontIndex, loadFonts, textWidthAtEm, capRatioOf, onFontLoad } from './coperchio-font.js';
+import { FacePainter, IMAGES, imageRecord, MAX_ITEMS, MAX_TEXT, fillDefaults, itemCut, itemHalf, drawGeometry, clipArea, lidGeometry } from './coperchio-faccia.js';
 import { layoutControl, presetsControl, newId } from './coperchio-editor.js';
+import { makeSheet } from './coperchio-foglio.js';
+import { toast } from '../js/site.js';
 
 // Misure vere (mm) per il 3D. TM7: vaschetta; TM6: lastra con sponde e incavo per la manopola.
 export const MODELS = {
@@ -41,12 +44,30 @@ const DEPTH = 0.8; // profondità del disegno nel generatore (mm)
 // ----------------------------------------------------------------------------
 // Scritta della vecchia maniera (codici di prima, copertina): grandezza adattata
 // ----------------------------------------------------------------------------
+// Il carattere di allora diventa il carattere del generatore più simile (OLD_TO_APP);
+// la grandezza si calcola come allora: corpo M.Do × 0,4 × k, rimpicciolito se la scritta è troppo larga.
 function legacyItem(st) {
-  const M = MODELS[st.model] || MODELS.tm7, font = clamp(+st.font || 0, 0, FONTS.length - 1);
-  const em = M.Do * 0.4 * (FONTS[font].k || 1);
+  const M = MODELS[st.model] || MODELS.tm7, old = clamp(+st.font || 0, 0, OLD_FONTS.length - 1);
+  const oldName = OLD_FONTS[old], font = fontIndex(OLD_TO_APP[oldName]);
+  const em = M.Do * 0.4 * (OLD_SITE_FONTS[old]?.k || 1);
   const maxW = (M.Wo - 8) * (M.knob ? 0.7 : 0.8) - (st.frame ? 8 : 0);
-  return { id: 't1', kind: 'text', text: cleanText(st.text, MAX_TEXT), font, size: fitTextSize(st.text, font, em, maxW), x: M.knob ? -3 : 0, y: 0, rot: 0, color: 'c2' };
+  const it = { id: 't1', kind: 'text', text: cleanText(st.text, MAX_TEXT), font, size: 20, x: M.knob ? -3 : 0, y: 0, rot: 0, color: 'c2', _fit: { em, maxW } };
+  if (oldName !== APP_FONTS[font].name) it.legacyFont = oldName;
+  resolveFit(it);
+  return it;
 }
+/** Grandezza della scritta dei codici di prima: si può calcolare solo con il carattere arrivato */
+function resolveFit(it) {
+  if (!it._fit) return;
+  const { em, maxW } = it._fit;
+  const w = textWidthAtEm(it.text, it.font, em);
+  if (w == null) { it.size = Math.round(em * 0.7 * Math.min(1, maxW / Math.max(1, it.text.length * em * 0.5)) * 2) / 2; return; }
+  const e = w > maxW ? em * maxW / w : em;
+  it.size = clamp(Math.round(e * capRatioOf(it.font) * 2) / 2, 2, 200);
+  delete it._fit;
+}
+/** Carattere dei codici v1/v2 (indice nei 4 caratteri di allora) → indice nei caratteri del generatore */
+const oldFontItem = (k) => { const name = OLD_FONTS[k]; const font = fontIndex(OLD_TO_APP[name]); return name === APP_FONTS[font].name ? { font } : { font, legacyFont: name }; };
 /** Riempie e controlla lo stato (numeri nei limiti, elementi puliti) */
 function normalize(st) {
   fillDefaults(st, legacyItem);
@@ -62,7 +83,12 @@ function normalize(st) {
   for (const k of ['base', 'ink', 'ink3']) st[k] = clamp(Math.round(+st[k]) || 0, 0, FILAMENTS.length - 1);
   st.items = st.items.slice(0, MAX_ITEMS).map((it) => {
     const base = { id: String(it.id || newId()).slice(0, 12), x: clamp(Math.round((+it.x || 0) * 2) / 2, -300, 300), y: clamp(Math.round((+it.y || 0) * 2) / 2, -300, 300), rot: clamp(Math.round(+it.rot || 0), -180, 180), color: it.color === 'c3' ? 'c3' : 'c2' };
-    if (it.kind === 'text') return { ...base, kind: 'text', text: cleanText(it.text, MAX_TEXT), font: clamp(Math.round(+it.font) || 0, 0, FONTS.length - 1), size: clamp(Math.round((+it.size || 20) * 2) / 2, 2, 200) };
+    if (it.kind === 'text') {
+      const t = { ...base, kind: 'text', text: cleanText(it.text, MAX_TEXT), font: clamp(Number.isFinite(+it.font) ? Math.round(+it.font) : DEFAULT_FONT, 0, APP_FONTS.length - 1), size: clamp(Math.round((+it.size || 20) * 2) / 2, 2, 200) };
+      if (it.legacyFont) t.legacyFont = String(it.legacyFont).slice(0, 30);
+      if (it._fit) { t._fit = it._fit; resolveFit(t); }
+      return t;
+    }
     const w = clamp(Math.round((+it.w || 40) * 2) / 2, 3, 400);
     return { ...base, kind: 'img', w, h: clamp(Math.round((+it.h || w) * 2) / 2, 1, 600), name: String(it.name || '').slice(0, 60) };
   });
@@ -88,7 +114,7 @@ function adaptModel(st, from, to) {
 // ----------------------------------------------------------------------------
 const PAL = { nero: NERO, oro: filIndex('giallo-girasole'), senape: filIndex('giallo-girasole'), bianco: BIANCO, salvia: filIndex('grigio-nardo'), rosso: ROSSO, terracotta: filIndex('terracotta') };
 const APP_DEFAULTS = { pattern: 'triangoli', density: 7, lineW: 1.6, angle: 30, seed: 7, margin: 4, frame: false, frameW: 1.6, textGap: 3, mode: 'intarsio', base: PAL.nero, ink: PAL.oro, ink3: PAL.bianco };
-const txt = (text, size, x = 0) => ({ kind: 'text', text, font: 0, size, x, y: 0, rot: 0, color: 'c2' });
+const txt = (text, size, x = 0) => ({ kind: 'text', text, font: DEFAULT_FONT, size, x, y: 0, rot: 0, color: 'c2' });
 export const PRESETS = [
   { id: 'geo', name: 'Geometrico oro', app: 'Linee geometriche oro', v: { pattern: 'triangoli', density: 7, seed: 7, base: PAL.nero, ink: PAL.oro } },
   { id: 'cristalli', name: 'Cristalli', app: 'Cristalli bianchi', v: { pattern: 'voronoi', density: 7, seed: 12, lineW: 1.4, base: PAL.nero, ink: PAL.bianco } },
@@ -276,27 +302,31 @@ export function paintLid(painter, st, opts = {}) {
 //   v2 = base ink ink3 · motivo · quantità(2) · variante(2) · cornice/inciso · lineW×10(2) · angolo+90(2)
 //        · margine×2(2) · frameW×10(2) · spazio×2(1) · n. elementi(1) · per elemento:
 //        tipo/carattere/colore(1) · grandezza×2(2) · (x+300)×2(2) · (y+300)×2(2) · rot+180(2) [· immagine: altezza×2(2)]
+//        (nel v2 il carattere è uno dei 4 di allora: Great Vibes, Dancing Script, Pacifico, Montserrat)
+//   v3 (dicembre 2026) = come v2, ma per elemento: tipo/colore(1) [· scritta: carattere(1) = uno dei 20
+//        del generatore, nell'ordine di APP_FONTS] · grandezza×2(2) · …
+//        tipo/colore: 0 scritta c2 · 1 scritta c3 · 2 immagine c2 · 3 immagine c3
 // ----------------------------------------------------------------------------
-const V2 = 'v2';
-function encodeV2(st) {
+const V2 = 'v2', V3 = 'v3';
+function encodeV3(st) {
   const items = st.items.filter((it) => it.kind !== 'text' || it.text);
-  let p = V2 + b36(st.base) + b36(st.ink) + b36(st.ink3) + b36(patIndex(st.pattern)) + b36(st.density, 2) + b36(st.seed, 2)
+  let p = V3 + b36(st.base) + b36(st.ink) + b36(st.ink3) + b36(patIndex(st.pattern)) + b36(st.density, 2) + b36(st.seed, 2)
     + b36((st.frame ? 1 : 0) + (st.mode === 'inciso' ? 2 : 0)) + b36(st.lineW * 10, 2) + b36(st.angle + 90, 2)
     + b36(st.margin * 2, 2) + b36(st.frameW * 10, 2) + b36(st.textGap * 2) + b36(items.length);
   const texts = [];
   for (const it of items) {
     const c3 = it.color === 'c3' ? 1 : 0;
     if (it.kind === 'text') {
-      p += b36(it.font * 2 + c3) + b36(it.size * 2, 2);
+      p += b36(c3) + b36(it.font) + b36(it.size * 2, 2);
       texts.push(it.text);
-    } else p += b36(20 + c3) + b36(it.w * 2, 2);
+    } else p += b36(2 + c3) + b36(it.w * 2, 2);
     p += b36((it.x + 300) * 2, 2) + b36((it.y + 300) * 2, 2) + b36(it.rot + 180, 2);
     if (it.kind !== 'text') p += b36(Math.min(1295, it.h * 2), 2);
   }
   return packCode(st.model === 'tm6' ? 'MB6' : 'MB7', p, texts);
 }
 const BAD = { ok: false, error: 'Nel codice c\'è un valore che non conosco: forse è stato copiato male.' };
-function decodeV2(u) {
+function decodeV2(u, v3 = false) {
   const p = u.params;
   let i = 2;
   const take = (n) => { if (i + n > p.length) throw new Error('corto'); const v = un36(p.slice(i, i + n)); i += n; if (!Number.isFinite(v)) throw new Error('nan'); return v; };
@@ -314,19 +344,24 @@ function decodeV2(u) {
     st.items = [];
     let t = 0;
     for (let k = 0; k < n; k++) {
-      const head = take(1), size = take(2) / 2, x = take(2) / 2 - 300, y = take(2) / 2 - 300, rot = take(2) - 180;
+      const head = take(1);
+      const isText = v3 ? head < 2 : head < 20, isImg = v3 ? head === 2 || head === 3 : head === 20 || head === 21;
+      const f = isText && v3 ? take(1) : 0;
+      const size = take(2) / 2, x = take(2) / 2 - 300, y = take(2) / 2 - 300, rot = take(2) - 180;
       const color = head % 2 ? 'c3' : 'c2';
-      if (head < 20) {
+      if (isText) {
         if (t >= u.texts.length) return { ok: false, error: 'Nel codice manca una scritta: forse è stato copiato a metà.' };
-        st.items.push({ id: 't' + k + newId(), kind: 'text', text: cleanText(u.texts[t++], MAX_TEXT), font: Math.floor(head / 2), size, x, y, rot, color });
-      } else if (head < 22) {
+        const fo = v3 ? (f < APP_FONTS.length ? { font: f } : null) : (Math.floor(head / 2) < OLD_FONTS.length ? oldFontItem(Math.floor(head / 2)) : null);
+        if (!fo) return BAD;
+        st.items.push({ id: 't' + k + newId(), kind: 'text', text: cleanText(u.texts[t++], MAX_TEXT), ...fo, size, x, y, rot, color });
+      } else if (isImg) {
         const h = take(2) / 2;
         st.items.push({ id: 'i' + k + newId(), kind: 'img', w: size, h, x, y, rot, color });
       } else return BAD;
     }
     if (i !== p.length) return { ok: false, error: 'Il codice del coperchio ha qualche carattere in più.' };
     st._prevModel = st.model;
-    if (!(st.base < FILAMENTS.length) || !(st.ink < FILAMENTS.length) || !(st.ink3 < FILAMENTS.length) || st.items.some((it) => it.kind === 'text' && !(it.font < FONTS.length))) return BAD;
+    if (!(st.base < FILAMENTS.length) || !(st.ink < FILAMENTS.length) || !(st.ink3 < FILAMENTS.length)) return BAD;
     return { ok: true, state: st };
   } catch {
     return { ok: false, error: 'Il codice del coperchio è incompleto.' };
@@ -340,7 +375,7 @@ function decodeV1(u) {
     base: un36(p[0]), ink: un36(p[1]), pattern: PATTERNS[+p[2]]?.id, font: +p[3], frame: p[4] === '1',
     density: parseInt(p.slice(5, 7), 10), seed: un36(p.slice(7, 9)), text: cleanText(u.texts[0] || '', 20),
   };
-  if (!(st.base < FILAMENTS.length) || !(st.ink < FILAMENTS.length) || !st.pattern || st.pattern === 'voronoi' || !(st.font < FONTS.length)
+  if (!(st.base < FILAMENTS.length) || !(st.ink < FILAMENTS.length) || !st.pattern || st.pattern === 'voronoi' || !(st.font < OLD_FONTS.length)
     || !Number.isFinite(st.density) || !Number.isFinite(st.seed)) return BAD;
   // i valori che allora erano fissi
   Object.assign(st, { ink3: BIANCO, lineW: st.model === 'tm6' ? 1.4 : 1.6, angle: PAT(st.pattern).angle || 0, margin: 4, frameW: 1.6, textGap: 3, mode: 'intarsio', legacy: 1 });
@@ -356,7 +391,8 @@ function decodeV1(u) {
 const mm = (v) => String(+(+v).toFixed(1)).replace('.', ',');
 const fname = (i) => fil(i).name;
 const liveItems = (st) => st.items.filter((it) => it.kind !== 'text' || it.text);
-const APP_FONT = (i) => FONTS[i]?.name || 'Great Vibes';
+const APP_FONT = (i) => (APP_FONTS[i] || APP_FONTS[DEFAULT_FONT]).name;
+const textFonts = (st) => (st.items || []).filter((it) => it.kind === 'text' && it.text).map((it) => it.font);
 
 // ----------------------------------------------------------------------------
 // Il plugin
@@ -368,11 +404,21 @@ const plugin = {
   textKey: 'text',
   maxText: MAX_TEXT,
 
+  /** Prima di disegnare: scarica i caratteri delle scritte (solo quelli usati) e sistema le grandezze dei codici di prima */
+  async prepare(st) {
+    const list = textFonts(st);
+    if (st.text) list.push(fontIndex(OLD_TO_APP[OLD_FONTS[+st.font || 0]]));
+    await loadFonts(list.length ? list : [DEFAULT_FONT]);
+    normalize(st);
+  },
+  /** Quando arriva un carattere (scelto adesso): fn() ridisegna */
+  onAsync: (fn) => onFontLoad(() => fn()),
+
   defaults() {
     return {
       model: 'tm7', _prevModel: 'tm7', base: NERO, ink: ROSSO, ink3: BIANCO, pattern: 'linee', density: 14, seed: 12,
       lineW: 1.6, angle: 30, margin: 4, frame: false, frameW: 1.6, textGap: 3, mode: 'intarsio',
-      items: [{ id: 't1', kind: 'text', text: 'Giulia', font: 0, size: 46, x: 0, y: 0, rot: 0, color: 'c2' }],
+      items: [{ id: 't1', kind: 'text', text: 'Giulia', font: DEFAULT_FONT, size: 46, x: 0, y: 0, rot: 0, color: 'c2' }],
     };
   },
 
@@ -421,7 +467,7 @@ const plugin = {
     do { base = pick(FILAMENTS.length); ink = pick(FILAMENTS.length); } while (contrast(fil(base).hex, fil(ink).hex) < 3 && ++tries < 60);
     const ids = TILE_ORDER.filter((x) => x !== 'nessuno'), P = PAT(ids[pick(ids.length)]);
     Object.assign(st, { base, ink, pattern: P.id, density: clamp(P.def + pick(7) - 3, 3, 24), seed: 1 + pick(999), frame: r() < 0.25, angle: ANGLED(P.id) ? [-30, 0, 30, 45][pick(4)] : st.angle });
-    st.items = st.items.map((it) => (it.kind === 'text' ? { ...it, font: pick(FONTS.length) } : it));
+    st.items = st.items.map((it) => (it.kind === 'text' ? { ...it, font: pick(APP_FONTS.length), legacyFont: undefined } : it));
   },
 
   warnings(st) {
@@ -431,18 +477,78 @@ const plugin = {
     if (st.mode !== 'inciso' && items.some((it) => it.color === 'c3') && contrast(fil(st.base).hex, fil(st.ink3).hex) < 1.6) out.push('Il terzo colore è molto simile al colore del coperchio.');
     if (!items.length && st.pattern === 'nessuno' && !st.frame) out.push('Così il coperchio è tutto liscio: aggiungi una scritta o un motivo.');
     if (items.some((it) => itemCut(M, st, it))) out.push('Una parte di scritte o immagini esce dalla linea tratteggiata: quella parte non si vede sul pezzo.');
-    const imgs = items.filter((it) => it.kind !== 'text');
-    if (imgs.length) out.push(imgs.length === 1
-      ? 'Hai messo un\'immagine tua: su Etsy, oltre al codice, carica lo stesso file nel campo per i file dell\'annuncio.'
-      : `Hai messo ${imgs.length} immagini tue: su Etsy, oltre al codice, carica gli stessi file (nello stesso ordine) nel campo per i file dell'annuncio.`);
+    const missing = items.filter((it) => it.kind !== 'text' && !IMAGES.has(it.id)).length;
+    if (missing) out.push(missing === 1 ? 'Un\'immagine è da ricaricare (le immagini restano solo sul dispositivo dove le hai messe): toccala nel piano qui sopra e carica il file.' : `${missing} immagini sono da ricaricare (le immagini restano solo sul dispositivo dove le hai messe): toccale nel piano qui sopra e carica i file.`);
     return out;
   },
 
-  encode(st) { normalize(st); return encodeV2(st); },
+  encode(st) { normalize(st); return encodeV3(st); },
+
+  /** Con immagini: i tre passi diventano «copia il codice · scarica il file · su Etsy incolla e carica» */
+  ticketSteps(st) {
+    if (!liveItems(st).some((it) => it.kind !== 'text')) return null;
+    return [
+      '<b>Copia il codice</b> con il pulsante qui sopra.',
+      '<b>Scarica il file</b> con le tue immagini (pulsante «Scarica il file da caricare su Etsy»).',
+      '<b>Su Etsy</b> incolla il codice nel campo «personalizzazione» e carica il file.',
+    ];
+  },
+  /** Laboratorio: le immagini ritagliate dal file del cliente vanno agli elementi immagine, nell'ordine */
+  attachImages(st, list) {
+    const imgs = liveItems(st).filter((it) => it.kind !== 'text');
+    let n = 0;
+    imgs.forEach((it, i) => { const c = list[i]?.canvas; if (!c) return; try { IMAGES.set(it.id, imageRecord(c, list[i].name || `immagine ${i + 1}`)); n++; } catch (e) { console.warn(e); } });
+    return n;
+  },
+  imageCount: (st) => liveItems(st).filter((it) => it.kind !== 'text').length,
+  /** Nello scontrino: il pulsante per il file da caricare su Etsy (solo se ci sono immagini) */
+  ticketExtra: {
+    html: () => `<div class="tx-sheet">
+        <p class="tx-sheet-t" data-tx-t></p>
+        <button type="button" class="btn btn-small btn-line" data-sheet>
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0l-4.500-4.500M12 15l4.500-4.500M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Scarica il file da caricare su Etsy</button>
+      </div>`,
+    render(el, st) {
+      const imgs = liveItems(st).filter((it) => it.kind !== 'text'), missing = imgs.filter((it) => !IMAGES.has(it.id)).length;
+      el.hidden = !imgs.length;
+      if (!imgs.length) return;
+      const t = el.querySelector('[data-tx-t]'), b = el.querySelector('[data-sheet]');
+      const txt = missing
+        ? 'Prima ricarica le immagini che mancano: poi potrai scaricare il file per Etsy.'
+        : `${imgs.length === 1 ? 'La tua immagine va' : `Le tue ${imgs.length} immagini vanno`} su Etsy insieme al codice: questo pulsante prepara un solo file con ${imgs.length === 1 ? 'l\'immagine' : 'le immagini'} e il codice.`;
+      if (t.textContent !== txt) t.textContent = txt;
+      b.disabled = !!missing || el._busy;
+    },
+    mount(el, ctx) {
+      const b = el.querySelector('[data-sheet]');
+      b.addEventListener('click', async () => {
+        const st = ctx.state, imgs = liveItems(st).filter((it) => it.kind !== 'text');
+        if (!imgs.length || imgs.some((it) => !IMAGES.has(it.id))) return;
+        el._busy = true; b.disabled = true;
+        const label = b.lastChild.textContent;
+        b.lastChild.textContent = ' Preparo il file…';
+        try {
+          const code = ctx.code();
+          const r = await makeSheet({ code, images: imgs.map((it) => ({ orig: IMAGES.get(it.id).orig, name: IMAGES.get(it.id).name })), lid: ctx.preview()?.canvas, robot: MODELS[st.model].label });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(r.blob); a.download = r.name;
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+          window.__lastSheet = r; // per le prove
+          toast('File scaricato: su Etsy caricalo insieme al codice.');
+        } catch (e) {
+          console.warn(e);
+          toast('Non riesco a preparare il file: riprova, o carica le immagini una per una su Etsy.');
+        } finally { el._busy = false; b.disabled = false; b.lastChild.textContent = label; }
+      });
+    },
+  },
 
   decode(u) {
     const p = u.params;
     if (p.length === 9) return decodeV1(u);
+    if (p.startsWith(V3)) return decodeV2(u, true);
     if (p.startsWith(V2)) return decodeV2(u);
     return { ok: false, error: 'Il codice del coperchio è incompleto o ha qualche carattere in più.' };
   },
@@ -450,7 +556,7 @@ const plugin = {
   summary(st) {
     const P = PAT(st.pattern), items = liveItems(st);
     const mot = P.id === 'nessuno' ? 'nessun motivo' : `motivo ${P.name} (${st.density}${P.seeded ? ', var. ' + st.seed : ''})`;
-    const texts = items.filter((it) => it.kind === 'text').map((it) => `«${it.text}» ${FONTS[it.font].name}`);
+    const texts = items.filter((it) => it.kind === 'text').map((it) => `«${it.text}» ${APP_FONT(it.font)}`);
     const imgs = items.length - texts.length;
     return [
       MODELS[st.model].label, `coperchio ${fname(st.base)}`,
@@ -487,11 +593,11 @@ const plugin = {
     items.forEach((it, i) => {
       const where = `x ${mm(it.x)} · y ${mm(it.y)} · rotazione ${it.rot}° · colore ${it.color}`;
       if (it.kind === 'text') {
-        const f = FONTS[it.font], extra = f.app ? '' : ' (nel generatore aggiungilo come font tuo)';
-        r(`Piano del coperchio · elemento ${i + 1}`, `Scritta «${it.text}» · font ${f.name}${extra} · altezza lettere ${mm(it.size)} mm · ${where}`, 'items[' + i + '] text');
+        const was = it.legacyFont ? ` (nel codice c'era ${it.legacyFont}, che il generatore non ha: ${it.legacyFont} → ${APP_FONT(it.font)})` : '';
+        r(`Piano del coperchio · elemento ${i + 1}`, `Scritta «${it.text}» · font ${APP_FONT(it.font)}${was} · altezza lettere ${mm(it.size)} mm · ${where}`, 'items[' + i + '] text');
       } else {
         ni++;
-        r(`Piano del coperchio · elemento ${i + 1}`, `Immagine del cliente n. ${ni} (il file è nell'ordine Etsy) · larga ${mm(it.w)} mm (alta circa ${mm(it.h)} mm) · ${where}`, 'items[' + i + '] svg');
+        r(`Piano del coperchio · elemento ${i + 1}`, `Immagine del cliente n. ${ni} (riquadro ${ni} del file caricato su Etsy) · larga ${mm(it.w)} mm (alta circa ${mm(it.h)} mm) · ${where}`, 'items[' + i + '] svg');
       }
     });
     if (items.length) r('Spazio libero attorno a scritte e disegni (mm)', mm(st.textGap), 'textGap');
@@ -519,7 +625,7 @@ const plugin = {
     };
     const imgs = items.map((it, i) => ({ it, i })).filter(({ it }) => it.kind !== 'text');
     if (imgs.length) {
-      out._immaginiDaCaricare = imgs.map(({ it, i }, n) => ({ id: it.id, kind: 'svg', name: `immagine ${n + 1} del cliente (file nell'ordine Etsy)`, w: it.w, x: it.x, y: it.y, rot: it.rot, color: it.color, posizioneNellaLista: i }));
+      out._immaginiDaCaricare = imgs.map(({ it, i }, n) => ({ id: it.id, kind: 'svg', name: `immagine ${n + 1} del cliente (riquadro ${n + 1} del file Etsy)`, w: it.w, x: it.x, y: it.y, rot: it.rot, color: it.color, posizioneNellaLista: i }));
     }
     return out;
   },

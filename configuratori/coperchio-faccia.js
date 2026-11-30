@@ -8,7 +8,8 @@
 //  - pois e fiocchi restano interi: vicino alle scritte si tolgono del tutto.
 // Coordinate in mm, origine al centro, y verso l'alto (come il generatore).
 // ============================================================================
-import { FONTS, fil } from '../js/config.js';
+import { fil } from '../js/config.js';
+import { textShape, fontReady } from './coperchio-font.js';
 import { paintSparkle, grainCanvas } from '../js/cover3d.js';
 import { DIMS, MIN_MARGIN, patternGeometry, sdPlate } from './coperchio-motivi.js';
 
@@ -17,32 +18,15 @@ export const BOLD = 0.3; // il generatore ingrossa le scritte di 0,3 mm (bold: 0
 export const MAX_ITEMS = 6;
 export const MAX_TEXT = 24;
 
-// ---------------------------------------------------------------------------- caratteri
-const mcv = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
-const inkCache = new Map();
-/** Riquadro dell'inchiostro di una scritta, misurato a 100 px (sinistra, destra, sopra, sotto) */
-export function inkBox(text, font) {
-  const f = FONTS[font] || FONTS[0];
-  const key = font + '|' + text + '|' + (document.fonts?.status || '');
-  let m = inkCache.get(key);
-  if (!m) {
-    mcv.font = `${f.weight} 100px ${f.family}`;
-    mcv.textAlign = 'left'; mcv.textBaseline = 'alphabetic';
-    const t = mcv.measureText(text);
-    m = { L: t.actualBoundingBoxLeft, R: t.actualBoundingBoxRight, A: t.actualBoundingBoxAscent, D: t.actualBoundingBoxDescent };
-    inkCache.set(key, m);
-    if (inkCache.size > 400) inkCache.delete(inkCache.keys().next().value);
-  }
-  return m;
-}
-export const capOf = (font) => (FONTS[font] || FONTS[0]).cap || 0.72;
-
+// ---------------------------------------------------------------------------- scritte (come il generatore)
 /** Metà larghezza e metà altezza dell'elemento (prima della rotazione), in mm */
 export function itemHalf(it) {
   if (it.kind === 'text') {
     if (!it.text) return { hw: 0, hh: 0 };
-    const m = inkBox(it.text, it.font), k = it.size / capOf(it.font) / 100;
-    return { hw: ((m.L + m.R) / 2) * k + BOLD, hh: ((m.A + m.D) / 2) * k + BOLD };
+    const sh = textShape(it.text, it.font, it.size);
+    // carattere non ancora arrivato: misura a occhio, si corregge appena c'è
+    if (!sh) return { hw: it.size * 0.42 * Array.from(it.text).length + BOLD, hh: it.size * 0.75 + BOLD };
+    return { hw: sh.hw + BOLD, hh: sh.hh + BOLD };
   }
   return { hw: it.w / 2, hh: it.h / 2 };
 }
@@ -54,22 +38,16 @@ export function itemCorners(it, pad = 0) {
     return [it.x + x * c - y * s, it.y + x * s + y * c];
   });
 }
-/** Grandezza di una scritta (altezza maiuscole) che sta in larghezza maxW con il corpo «em» */
-export function fitTextSize(text, font, em, maxW) {
-  const m = inkBox(text, font);
-  let e = em;
-  const w = ((m.L + m.R) / 100) * e;
-  if (w > maxW) e *= maxW / w;
-  return Math.round(e * capOf(font) * 2) / 2;
-}
-
 // ---------------------------------------------------------------------------- immagini del cliente
 // Restano solo nel browser: nel codice c'è dove sta l'immagine, non l'immagine.
-export const IMAGES = new Map(); // id → { mask (canvas bianco con alfa, ritagliato), aspect, name, tints: Map }
+export const IMAGES = new Map(); // id → { orig (l'immagine com'era), mask (canvas bianco con alfa, ritagliato), aspect, name, tints: Map }
 
-/** Legge un PNG o un SVG e ne fa una sagoma (canale alfa, o i tratti scuri se il fondo è pieno) */
+export const ORIG_MAX = 2400; // lato lungo massimo dell'originale tenuto in memoria (per il file da Etsy)
+
+/** Legge un PNG o un SVG: tiene l'originale (per il file da caricare su Etsy) e ne fa una sagoma */
 export function loadImageFile(file) {
   return new Promise((resolve, reject) => {
+    const isSvg = /svg/.test(file.type) || /\.svg$/i.test(file.name);
     const okType = /image\/(png|svg\+xml)/.test(file.type) || /\.(png|svg)$/i.test(file.name);
     if (!okType) return reject(new Error('Carica un file PNG o SVG.'));
     if (file.size > 8 * 1024 * 1024) return reject(new Error('Il file è troppo grande (massimo 8 MB).'));
@@ -79,43 +57,56 @@ export function loadImageFile(file) {
       try {
         let iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
         if (!iw || !ih) { iw = 1000; ih = 1000; } // SVG senza misure
-        const k = Math.min(1, 1400 / Math.max(iw, ih)) * (/svg/.test(file.type) || /\.svg$/i.test(file.name) ? Math.max(1, 900 / Math.max(iw, ih)) : 1);
-        const w = Math.max(8, Math.round(iw * k)), h = Math.max(8, Math.round(ih * k));
-        const c = document.createElement('canvas');
-        c.width = w; c.height = h;
-        const x = c.getContext('2d', { willReadFrequently: true });
-        x.drawImage(img, 0, 0, w, h);
-        const d = x.getImageData(0, 0, w, h), px = d.data;
-        // fondo trasparente? altrimenti si prendono le parti scure (fondo chiaro tolto)
-        let transp = 0, lumSum = 0;
-        for (let i = 0; i < px.length; i += 4) { if (px[i + 3] < 200) transp++; lumSum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; }
-        const useAlpha = transp > (w * h) * 0.02;
-        const thr = Math.min(200, Math.max(60, lumSum / (w * h) - 10));
-        let x0 = w, y0 = h, x1 = -1, y1 = -1;
-        for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) {
-          const i = (y * w + xx) * 4;
-          let a;
-          if (useAlpha) a = px[i + 3];
-          else {
-            const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
-            a = Math.max(0, Math.min(255, (thr + 25 - l) * 255 / 50));
-          }
-          a = a < 128 ? Math.max(0, a * 2 - 128) : Math.min(255, a * 2 - 128 + 1); // bordi più netti
-          px[i] = px[i + 1] = px[i + 2] = 255; px[i + 3] = a;
-          if (a > 40) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-        }
-        if (x1 < 0) throw new Error('Nell\'immagine non trovo un disegno: prova con un PNG con lo sfondo trasparente.');
-        x.putImageData(d, 0, 0);
-        const mw = x1 - x0 + 1, mh = y1 - y0 + 1;
-        const mask = document.createElement('canvas');
-        mask.width = mw; mask.height = mh;
-        mask.getContext('2d').drawImage(c, x0, y0, mw, mh, 0, 0, mw, mh);
-        resolve({ mask, aspect: mh / mw, name: String(file.name || 'immagine').slice(0, 60), tints: new Map() });
+        // originale: grandezza vera (un SVG si disegna grande), al massimo ORIG_MAX di lato
+        const k = isSvg ? ORIG_MAX / Math.max(iw, ih) : Math.min(1, ORIG_MAX / Math.max(iw, ih));
+        const orig = document.createElement('canvas');
+        orig.width = Math.max(8, Math.round(iw * k)); orig.height = Math.max(8, Math.round(ih * k));
+        orig.getContext('2d').drawImage(img, 0, 0, orig.width, orig.height);
+        resolve(imageRecord(orig, file.name));
       } catch (e) { reject(e); } finally { URL.revokeObjectURL(url); }
     };
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Non riesco ad aprire questa immagine.')); };
     img.src = url;
   });
+}
+
+/**
+ * Da un'immagine (canvas) alla scheda usata dall'anteprima: { orig, mask, aspect, name, tints }.
+ * La sagoma è il canale alfa, o i tratti scuri se il fondo è pieno (fondo chiaro tolto).
+ */
+export function imageRecord(orig, name = 'immagine') {
+  const iw = orig.width, ih = orig.height;
+  const k = Math.min(1, 1400 / Math.max(iw, ih));
+  const w = Math.max(8, Math.round(iw * k)), h = Math.max(8, Math.round(ih * k));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(orig, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h), px = d.data;
+  let transp = 0, lumSum = 0;
+  for (let i = 0; i < px.length; i += 4) { if (px[i + 3] < 200) transp++; lumSum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; }
+  const useAlpha = transp > (w * h) * 0.02;
+  const thr = Math.min(200, Math.max(60, lumSum / (w * h) - 10));
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) {
+    const i = (y * w + xx) * 4;
+    let a;
+    if (useAlpha) a = px[i + 3];
+    else {
+      const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+      a = Math.max(0, Math.min(255, (thr + 25 - l) * 255 / 50));
+    }
+    a = a < 128 ? Math.max(0, a * 2 - 128) : Math.min(255, a * 2 - 128 + 1); // bordi più netti
+    px[i] = px[i + 1] = px[i + 2] = 255; px[i + 3] = a;
+    if (a > 40) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  if (x1 < 0) throw new Error('Nell\'immagine non trovo un disegno: prova con un PNG con lo sfondo trasparente.');
+  x.putImageData(d, 0, 0);
+  const mw = x1 - x0 + 1, mh = y1 - y0 + 1;
+  const mask = document.createElement('canvas');
+  mask.width = mw; mask.height = mh;
+  mask.getContext('2d').drawImage(c, x0, y0, mw, mh, 0, 0, mw, mh);
+  return { orig, mask, aspect: mh / mw, name: String(name || 'immagine').slice(0, 60), tints: new Map() };
 }
 function tinted(rec, hex) {
   let c = rec.tints.get(hex);
@@ -140,16 +131,14 @@ export function drawItem(ctx, it, hex, grow = 0, { placeholder = true } = {}) {
   ctx.scale(1, -1);
   ctx.fillStyle = hex; ctx.strokeStyle = hex;
   if (it.kind === 'text') {
-    if (it.text) {
-      const f = FONTS[it.font] || FONTS[0], m = inkBox(it.text, it.font);
-      const em = it.size / capOf(it.font), k = em / 100;
-      ctx.font = `${f.weight} ${em}px ${f.family}`;
-      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-      const ox = (-(m.R - m.L) / 2) * k, oy = ((m.A - m.D) / 2) * k;
+    const sh = it.text ? textShape(it.text, it.font, it.size) : null;
+    if (sh?.path) {
+      // contorni già in y verso l'alto: si torna indietro dal capovolgimento
+      ctx.scale(1, -1);
       ctx.lineJoin = 'round'; ctx.lineCap = 'round';
       ctx.lineWidth = 2 * (BOLD + grow);
-      ctx.strokeText(it.text, ox, oy);
-      ctx.fillText(it.text, ox, oy);
+      ctx.stroke(sh.path);
+      ctx.fill(sh.path, 'nonzero');
     }
   } else {
     const rec = IMAGES.get(it.id);
@@ -226,7 +215,7 @@ export function itemCut(M, st, it) {
 
 // ---------------------------------------------------------------------------- motivo (con cache)
 const geoCache = new Map();
-const itemsKey = (items) => items.map((it) => [it.kind, it.text, it.font, it.size, it.w, it.h, it.x, it.y, it.rot, IMAGES.has(it.id) ? it.id : ''].join(',')).join(';');
+const itemsKey = (items) => items.map((it) => [it.kind, it.text, it.font, it.kind === 'text' && fontReady(it.font) ? 1 : 0, it.size, it.w, it.h, it.x, it.y, it.rot, IMAGES.has(it.id) ? it.id : ''].join(',')).join(';');
 
 /**
  * Distanza (mm) dalle scritte e immagini, già allargate dello spazio libero: per pois e fiocchi.

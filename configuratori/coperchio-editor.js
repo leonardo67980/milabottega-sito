@@ -4,7 +4,11 @@
 // maniglia in basso a destra per la grandezza, maniglia tonda per girarli,
 // guide al centro. E le «idee pronte» (preset) con le miniature.
 // ============================================================================
-import { FONTS, fil, cleanText } from '../js/config.js';
+import { fil, cleanText } from '../js/config.js';
+import { APP_FONTS, DEFAULT_FONT, loadFont, fontReady } from './coperchio-font.js';
+// nome del carattere (nell'immagine anteprima.png) e descrizione tra parentesi, come nel generatore
+const fontDesc = (f) => (f.label.match(/\(([^)]*)\)/) || [])[1] || '';
+const fontSample = (i) => `<span class="led-fsample" style="--fi:${i}" aria-hidden="true"></span>`;
 import { esc, toast } from '../js/site.js';
 import {
   DIMS, FacePainter, IMAGES, MAX_ITEMS, MAX_TEXT, clipArea, drawItem, itemCorners, itemHalf, loadImageFile, marginOf, platePath,
@@ -109,7 +113,7 @@ class LayoutEditor {
     if (this.items.length >= MAX_ITEMS) return toast(`Al massimo ${MAX_ITEMS} elementi.`);
     const M = this.M, ys = this.items.map((it) => it.y);
     const y = this.items.length ? Math.max(-M.Do / 2 + 22, Math.min(...ys) - 24) : 0;
-    const it = { id: newId(), kind: 'text', text: 'Mila', font: 0, size: M === DIMS.tm6 ? 18 : 24, x: M.knob ? -3.5 : 0, y, rot: 0, color: 'c2' };
+    const it = { id: newId(), kind: 'text', text: 'Mila', font: DEFAULT_FONT, size: M === DIMS.tm6 ? 18 : 24, x: M.knob ? -3.5 : 0, y, rot: 0, color: 'c2' };
     this.sel = it.id; this.propsSig = '';
     this._commit([...this.items, it]);
     setTimeout(() => { const i = this.props.querySelector('[data-p=text]'); i?.focus(); i?.select(); }, 30);
@@ -141,7 +145,7 @@ class LayoutEditor {
         this.sel = id; this.propsSig = '';
         this._commit([...this.items, it]);
       }
-      toast('Immagine aggiunta. Ricordati: su Etsy carica lo stesso file.');
+      toast('Immagine aggiunta. Per Etsy usa il pulsante «Scarica il file da caricare su Etsy», vicino al codice.');
     } catch (e) { toast(e.message || 'Non riesco ad aprire questa immagine.'); }
     this.replaceFor = null;
   }
@@ -179,7 +183,13 @@ class LayoutEditor {
       const b = e.target.closest('button'), it = this.cur;
       if (!b || !it) return;
       const a = b.dataset.a;
-      if (a === 'font') this._update(it.id, { font: +b.dataset.v });
+      if (a === 'font') {
+        const fi = +b.dataset.v;
+        this._update(it.id, { font: fi, legacyFont: undefined });
+        if (!fontReady(fi)) { this.props.classList.add('is-loading'); loadFont(fi).finally(() => this.props.classList.remove('is-loading')); }
+        const d = b.closest('details');
+        if (d) d.open = false;
+      }
       else if (a === 'color') this._update(it.id, { color: b.dataset.v });
       else if (a === 'cx') this._update(it.id, { x: 0 });
       else if (a === 'cy') this._update(it.id, { y: 0 });
@@ -366,8 +376,7 @@ class LayoutEditor {
     if (sig === this._barSig) return;
     this._barSig = sig;
     this.bar.innerHTML = items.map((it, i) => `
-      <button type="button" class="led-chip ${it.kind !== 'text' ? 'is-img' : ''}" data-sel="${it.id}" aria-pressed="${it.id === this.sel}"
-        ${it.kind === 'text' ? `style="font-family:${esc(FONTS[it.font]?.family || '')};font-weight:${FONTS[it.font]?.weight || 400}"` : ''}>
+      <button type="button" class="led-chip ${it.kind !== 'text' ? 'is-img' : ''}" data-sel="${it.id}" aria-pressed="${it.id === this.sel}">
         ${it.kind === 'text' ? '' : ICON.img}<span>${esc(itemName(it, i, items))}</span></button>`).join('')
       + `<button type="button" class="led-add" data-add="text" ${full ? 'disabled' : ''}>${ICON.text} Scritta</button>`
       + `<button type="button" class="led-add" data-add="img" ${full ? 'disabled' : ''}>${ICON.img} Immagine</button>`;
@@ -386,10 +395,13 @@ class LayoutEditor {
       const M = this.M, isText = it.kind === 'text', img = IMAGES.get(it.id);
       this.props.innerHTML = `
         ${isText ? `<input class="inp led-text" data-p="text" type="text" maxlength="${MAX_TEXT}" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done" placeholder="Scrivi qui" aria-label="Testo della scritta">
-        <div class="led-fonts" role="radiogroup" aria-label="Carattere">${FONTS.map((f, i) => `<button type="button" role="radio" data-a="font" data-v="${i}" style="font-family:${esc(f.family)};font-weight:${f.weight}">${esc(f.name)}</button>`).join('')}</div>`
+        <details class="led-fontpick">
+          <summary><span class="led-fcur" data-fcur></span><span class="led-fmore">Cambia carattere</span></summary>
+          <div class="led-fonts" role="radiogroup" aria-label="Carattere (gli stessi 20 del laboratorio)">${APP_FONTS.map((f, i) => `<button type="button" role="radio" data-a="font" data-v="${i}" aria-label="${esc(f.label)}" title="${esc(f.label)}">${fontSample(i)}<small>${esc(fontDesc(f))}</small></button>`).join('')}</div>
+        </details>`
         : `<div class="led-imgrow">${img ? `<span class="led-imgname">${ICON.img} ${esc(img.name)}</span>` : `<span class="led-imgname is-missing">${ICON.img} Immagine da ricaricare</span>`}
            <button type="button" class="btn btn-small btn-ghost-dark" data-a="img">${img ? 'Cambia immagine' : 'Carica il file'}</button></div>
-           <p class="led-note">L'immagine resta sul tuo dispositivo: nel codice c'è solo dove l'hai messa. Su Etsy carica lo stesso file nel campo per i file.</p>`}
+           <p class="led-note">L'immagine resta sul tuo dispositivo: nel codice c'è solo dove l'hai messa. Per Etsy, il pulsante «Scarica il file da caricare su Etsy» (vicino al codice) mette immagini e codice in un solo file.</p>`}
         <label class="led-rng"><span>${isText ? 'Grandezza' : 'Larghezza'}</span><input type="range" data-p="size" min="${isText ? 4 : 5}" max="${isText ? Math.round(M.Do * 0.55) : Math.round(M.Wo * 0.9)}" step="0.5"><output data-o="size"></output></label>
         <label class="led-rng"><span>Rotazione</span><input type="range" data-p="rot" min="-180" max="180" step="1"><output data-o="rot"></output></label>
         <div class="led-colors" role="radiogroup" aria-label="Colore">
@@ -415,6 +427,8 @@ class LayoutEditor {
     if (rr && document.activeElement !== rr) rr.value = it.rot || 0;
     q('[data-o=rot]').textContent = `${it.rot || 0}°`;
     this.props.querySelectorAll('[data-a=font]').forEach((b) => b.setAttribute('aria-checked', String(+b.dataset.v === it.font)));
+    const fc = q('[data-fcur]');
+    if (fc && fc._f !== it.font) { fc._f = it.font; const f = APP_FONTS[it.font] || APP_FONTS[DEFAULT_FONT]; fc.innerHTML = `${fontSample(it.font)}<small>Carattere: ${esc(f.name)} · ${esc(fontDesc(f))}</small>`; }
     this.props.querySelectorAll('[data-a=color]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.v === (it.color === 'c3' ? 'c3' : 'c2'))));
     q('[data-sw=c2]').style.background = fil(st.ink).hex;
     q('[data-sw=c3]').style.background = fil(st.ink3).hex;

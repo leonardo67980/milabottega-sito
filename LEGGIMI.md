@@ -90,9 +90,18 @@ Il resto (finestra 3D, pulsanti, codice, link da condividere, area laboratorio) 
   Se la lettera di controllo non torna, la pagina avvisa che il codice forse è stato copiato male.
 - Coperchi: dal 30/11/2026 i codici nuovi cominciano con `MB7-v2…` / `MB6-v2…` e contengono tutto (motivo, spessori,
   cornice, spazio libero, stile, tre colori e ogni scritta o immagine con posizione, grandezza e rotazione; le scritte
-  in fondo, una per pezzo di codice). I codici vecchi (`MB7-c4100140cn-Giulia`) si leggono ancora. Le immagini dei
-  clienti non stanno nel codice: il cliente carica lo stesso file su Etsy. In `codice.html` il pulsante
-  «Copia parametri per l'app» copia i parametri con le chiavi del generatore.
+  in fondo, una per pezzo di codice). Da dicembre 2026 i codici sono `v3`: uguali, ma ogni scritta usa uno dei 20
+  caratteri del generatore (`configuratori/coperchio-font.js`, file in `vendor/fonts/app/`, licenze in `OFL.txt`;
+  le scritte si disegnano con opentype.js come nel generatore, e ogni carattere si scarica solo quando serve).
+  I codici vecchi (`MB7-c4100140cn-Giulia`, `v2`) si leggono ancora: Dancing Script diventa Norican e Montserrat
+  diventa Archivo Black, e la scheda lo dice. In `codice.html` il pulsante «Copia parametri per l'app» copia i
+  parametri con le chiavi del generatore.
+- Immagini dei clienti (coperchio): non stanno nel codice. Il configuratore prepara un solo file da caricare su Etsy
+  (PNG, o JPG se troppo pesante, sotto i 10 MB) con il codice scritto grande, una piccola anteprima e ogni immagine
+  nel suo riquadro; codice e riquadri sono anche nascosti nel file (`configuratori/coperchio-foglio.js`).
+  In `codice.html`, «Carica il file del cliente» legge il codice, ritaglia le immagini, le mette nell'anteprima e le
+  fa scaricare una per una. Se Etsy toglie i dati nascosti: incollare prima il codice (i riquadri dipendono solo dal
+  numero di immagini).
 - **Non cambiare l'ordine** dei colori in `js/config.js` né dei motivi e dei caratteri: i codici già dati ai clienti
   cambierebbero significato. Le cose nuove si aggiungono sempre **in fondo** agli elenchi.
 

@@ -70,6 +70,14 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
     return true;
   };
   let loadedFromCode = initial ? tryCode(initial) : false;
+  // il plugin può aver bisogno di scaricare qualcosa prima di disegnare (i caratteri delle scritte)
+  try { await plugin.prepare?.(state); } catch (e) { console.warn(e); }
+  const defSteps = [
+    '<b>Crea qui</b> il tuo oggetto: è un\'anteprima, giocaci quanto vuoi.',
+    '<b>Copia il codice</b> con il pulsante qui sopra.',
+    '<b>Su Etsy</b> scegli il prodotto e incolla il codice nel campo «personalizzazione».',
+  ];
+  const stepsHTML = () => (plugin.ticketSteps?.(state) || defSteps).map((s) => `<li><span>${s}</span></li>`).join('');
 
   root.classList.add('cfg');
   root.innerHTML = `
@@ -97,13 +105,10 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
           <button type="button" class="btn btn-primary" data-copy>Copia il codice</button>
           ${live ? etsyBtn(product, 'btn btn-light', 'Ordina su Etsy') : `<span class="soon-pill">In arrivo su Etsy</span>`}
         </div>
+        ${live && plugin.ticketExtra ? `<div class="ticket-extra" data-extra>${plugin.ticketExtra.html()}</div>` : ''}
         <button type="button" class="link link-light" data-share>Copia il link per farlo vedere a qualcuno</button>
         ${live ? `
-        <ol class="steps3">
-          <li><span><b>Crea qui</b> il tuo oggetto: è un'anteprima, giocaci quanto vuoi.</span></li>
-          <li><span><b>Copia il codice</b> con il pulsante qui sopra.</span></li>
-          <li><span><b>Su Etsy</b> scegli il prodotto e incolla il codice nel campo «personalizzazione».</span></li>
-        </ol>
+        <ol class="steps3" data-steps>${stepsHTML()}</ol>
         <p class="ticket-note">Dopo l'ordine, prima di stampare ti mandiamo la bozza: si parte solo quando ti piace.</p>`
         : `<p class="ticket-note">Questo prodotto non è ancora in vendita: l'anteprima serve a farti un'idea. Tieni da parte il codice, e fatti avvisare quando arriva. ${product ? avvisamiLink(product, 'link link-light') : ''} ${socialLink('Seguici su Instagram', 'link link-light')}</p>`}
       </div>
@@ -113,6 +118,7 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
   const advEl = $('[data-adv]', root);
   const codeEl = $('[data-code]', root), sumEl = $('[data-sum]', root), warnEl = $('[data-warn]', root);
   const viewEl = $('[data-view]', root);
+  const extraEl = $('[data-extra]', root), stepsEl = $('[data-steps]', root);
 
   let preview = null, viewer = null, metrics = {}, paintQueued = false, hashT = null, thumbKey = '';
   let paintMs = 0, lateT = null, draftNext = false;
@@ -177,6 +183,8 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
     codeEl.textContent = cd;
     sumEl.textContent = plugin.summary(state);
     warnEl.innerHTML = (plugin.warnings?.(state) || []).map((w) => `<li>${esc(w)}</li>`).join('');
+    if (stepsEl) { const h = stepsHTML(); if (stepsEl._h !== h) { stepsEl._h = h; stepsEl.innerHTML = h; } }
+    if (extraEl) plugin.ticketExtra.render?.(extraEl, state);
     if (!draft) clearTimeout(lateT);
     if (!paintQueued) { paintQueued = true; requestAnimationFrame(paint); }
     if (useHash && changedKey !== undefined) {
@@ -247,8 +255,11 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
   $$('[data-etsy]', root).forEach((a) => a.addEventListener('click', () => { copyText(code()).then((ok) => ok && toast('Codice copiato: incollalo su Etsy nel campo «personalizzazione».')); }));
   codeEl.addEventListener('click', () => { const r = document.createRange(); r.selectNodeContents(codeEl); const s = getSelection(); s.removeAllRanges(); s.addRange(r); });
 
+  if (extraEl) plugin.ticketExtra.mount?.(extraEl, { state, code: () => code(), preview: () => preview });
   plugin.onChange?.(state);
   refresh();
+  // qualcosa è arrivato dopo (un carattere scelto adesso): si ridisegna
+  plugin.onAsync?.(() => { plugin.onChange?.(state); refresh(); });
 
   // --- anteprima 3D
   preview = plugin.createPreview();
@@ -265,7 +276,11 @@ export async function mountConfigurator(root, { plugin, product = null, initial 
     metrics: () => metrics,
     set,
     patch,
-    loadCode(c) { const ok = tryCode(c); if (ok) { plugin.onChange?.(state); refresh(); } return ok; },
+    loadCode(c) {
+      const ok = tryCode(c);
+      if (ok) { plugin.onChange?.(state); refresh(); Promise.resolve(plugin.prepare?.(state)).then(() => { plugin.onChange?.(state); refresh(); }); }
+      return ok;
+    },
     loadedFromCode,
   };
   root._cfg = api;

@@ -104,6 +104,8 @@ export async function initHero(el, { onScene } = {}) {
   const plugins = {};
   for (const id of new Set(SCENES.filter((s) => s.kind === 'plugin').map((s) => s.plugin))) plugins[id] = await loadPlugin(id);
   await loadFonts();
+  // caratteri che arrivano dopo (coperchio): si cominciano a scaricare subito, senza aspettare
+  setTimeout(() => SCENES.forEach((s) => s.kind === 'plugin' && plugins[s.plugin].prepare?.(structuredClone(s.state))), 1500);
 
   // ogni scena diventa { object, size, solid?, text?, update(opts) }
   const made = new Map();
@@ -113,6 +115,7 @@ export async function initHero(el, { onScene } = {}) {
     if (s.kind === 'plugin') {
       const pl = plugins[s.plugin], pv = pl.createPreview({ maxPx: small ? 1024 : 1536 });
       it = { size: pv.size(s.state), text: s.state[pl.textKey], get object() { return pv.object; }, update: (o) => pv.update(s.state, o) };
+      pl.prepare?.(s.state); // caratteri del coperchio: arrivano dopo, intanto la scena gira
     } else it = BUILD[s.kind](s.arg);
     made.set(s, it);
     return it;

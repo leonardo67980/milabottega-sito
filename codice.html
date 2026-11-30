@@ -35,6 +35,15 @@
     <p class="lab-msg" id="labMsg" role="status" aria-live="polite"></p>
     <p class="nota">Prodotti riconosciuti dall'inizio del codice: <span id="labPrefissi"></span>. Va bene anche incollare un link intero.</p>
   </form>
+  <div class="lab-file">
+    <label for="labFileIn">File del cliente (solo coperchio con immagini)</label>
+    <label class="lab-drop" id="labDrop">
+      <input type="file" id="labFileIn" accept="image/png,image/jpeg,.png,.jpg,.jpeg">
+      <span><b>Carica il file del cliente</b>: scegli (o trascina qui) il PNG o JPG che il cliente ha caricato su Etsy. Leggo il codice, ritaglio le immagini e le metto nell'anteprima.</span>
+    </label>
+    <p class="lab-msg" id="labFileMsg" role="status" aria-live="polite"></p>
+    <div class="lab-imgs" id="labImgs" hidden></div>
+  </div>
   <div class="lab-result">
     <div class="lab-view-wrap layers-dark"><div class="cfg-view" id="labView" role="img" aria-label="Anteprima in 3D dell'oggetto del codice"></div><p class="lab-view-empty">L'anteprima compare qui.</p></div>
     <div class="lab-out" id="labOut" hidden></div>
